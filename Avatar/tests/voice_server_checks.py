@@ -1,7 +1,10 @@
 """Run with the project's .venv interpreter. No network or audible output."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,15 +14,20 @@ import voice_server as voice
 
 
 class VoiceTests(unittest.TestCase):
+    def test_player_uses_requested_speed_without_playing_audio(self):
+        with patch.object(voice.subprocess,"Popen") as start, patch.object(voice.speech_meter,"follow"):
+            player = start.return_value.__enter__.return_value
+            player.returncode = 0
+            voice.play("silent.wav",lambda:False)
+        args = start.call_args.args[0]
+        self.assertEqual(args[args.index("-af")+1].split(",")[0],"atempo=1.2")
+
     def setUp(self):
         self.enterContext(patch.object(voice.speech_meter, "READBACK_NAME",
                                        f"VoiceTest-{os.getpid()}", create=True))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
-        self.online = self.enterContext(patch.object(voice, "network_available", return_value=True))
-        self.google = self.enterContext(patch.object(voice, "gTTS"))
-        self.stream = self.google.return_value.stream
 
     def render(self, interrupted=lambda: False):
         return voice.synthesize("This is a local speech test.", self.folder, interrupted)
@@ -29,33 +37,68 @@ class VoiceTests(unittest.TestCase):
             self.assertGreater(wav.getnframes(), wav.getframerate() // 2)
             self.assertTrue(any(wav.readframes(wav.getnframes())))
 
-    def test_skip_google_offline_on_worker_thread(self):
-        self.online.return_value = False
-        with ThreadPoolExecutor(max_workers=1) as executor:
+    def test_missing_model_on_worker_thread(self):
+        with patch.object(voice, "piper_voice", return_value=None), ThreadPoolExecutor(max_workers=1) as executor:
             self.assert_voice(executor.submit(self.render).result(timeout=15))
-        self.google.assert_not_called()
 
-    def test_timeout_and_online_recovery(self):
-        self.stream.side_effect = [voice.gTTSError("timed out"), [b"first", b"second"]]
-        self.assert_voice(self.render())
-        self.assertEqual(Path(self.render()).read_bytes(), b"firstsecond")
+    @unittest.skipUnless(voice.MODEL.is_file(), "No local model installed")
+    def test_piper_renders_real_audio(self):
+        with patch.object(voice, "windows_speech") as fallback:
+            self.assert_voice(self.render())
+            fallback.assert_not_called()
 
-    def test_partial_network_failure_restarts_full_reply_locally(self):
-        def partial():
-            yield b"partial"
-            raise ConnectionError("disconnected")
-        self.stream.side_effect = partial
-        self.assert_voice(self.render())
+    def test_native_failure_uses_windows(self):
+        with patch.object(voice, "piper_voice", side_effect=RuntimeError("unavailable")):
+            self.assert_voice(self.render())
 
-    def test_empty_audio_uses_local_speech(self):
-        self.stream.return_value = []
-        self.assert_voice(self.render())
-
-    def test_interrupted_download_does_not_start_local_voice(self):
-        self.stream.side_effect = TimeoutError()
+    def test_interruption_prevents_fallback(self):
         with patch.object(voice, "windows_speech") as local:
             self.assertIsNone(self.render(interrupted=lambda: True))
             local.assert_not_called()
+
+    def test_cold_start_with_open_app_pipe_and_stop_during_reply(self):
+        # Use a fresh interpreter so previous tests cannot warm up native imports.
+        # Simulate the player and isolate the event from any running desktop app.
+        child = """
+import os, time, wave
+import voice_server as voice
+voice.SPEECH_EVENT = f"VoicePipeTest-{os.getpid()}"
+voice.speech_meter.clear = lambda: None
+def silent_player(path, interrupted):
+    with wave.open(path, 'rb') as wav:
+        assert any(wav.readframes(wav.getnframes()))
+    print(os.path.basename(path), flush=True)
+    for _ in range(500):
+        if interrupted():
+            return "Speech interrupted."
+        time.sleep(.02)
+    raise RuntimeError("The player missed the stop request")
+voice.play = silent_player
+print(voice.speak_from_app(), flush=True)
+"""
+        with subprocess.Popen([sys.executable, "-B", "-c", child], cwd=Path(voice.__file__).parent,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=dict(os.environ, TEMP=self.folder, TMP=self.folder)) as proc:
+            try:
+                text = "This is a simulated long answer with multiple sentences. " * 55
+                proc.stdin.write(json.dumps(text).encode() + b"\n")
+                proc.stdin.flush()
+                with ThreadPoolExecutor(max_workers=1) as reader:
+                    first = reader.submit(proc.stdout.readline)
+                    try:
+                        sound = first.result(timeout=15).strip()
+                    finally:
+                        # Studio closes the input pipe when the user presses Stop audio.
+                        proc.stdin.close()
+                proc.wait(timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr.read())
+                self.assertEqual(sound, b"piper.wav" if voice.MODEL.is_file() else b"speech.wav")
+                self.assertEqual(proc.stdout.read().strip(), b"Speech interrupted.")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        self.assertFalse(list(Path(self.folder).glob("cline-voice-*")))
 
     def test_only_avatar_plays_the_completed_reply(self):
         with patch.object(voice, "speak_now") as output:
@@ -67,7 +110,6 @@ class VoiceTests(unittest.TestCase):
             output.assert_called_once_with("Standalone speech.")
 
     def test_temporary_audio_is_removed_after_playback(self):
-        self.online.return_value = False
         with patch.object(voice, "play") as play:
             voice.speak("Test cleanup.")
             filename = play.call_args.args[0]
@@ -92,12 +134,12 @@ class VoiceTests(unittest.TestCase):
         self.assertLessEqual(len(heard[0]), 100)
         self.assertEqual(" ".join(heard), message.strip())
 
-    def test_cues_never_use_google(self):
-        with patch.object(voice, "play") as play:
+    def test_cues_use_fast_windows_voice(self):
+        with patch.object(voice, "play") as play, patch.object(voice, "piper_voice") as neural:
             voice.play_reply("Agent one needs approval.", lambda: False, local=True)
             play.assert_called_once()
             self.assertTrue(play.call_args.args[0].endswith(".wav"))
-        self.google.assert_not_called()
+        neural.assert_not_called()
 
     def test_cancellation_blocks_later_parts(self):
         played = []

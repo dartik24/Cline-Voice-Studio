@@ -1,19 +1,24 @@
 """Explicit tool permissions for Studio. The SDK still checks every request."""
 import json
+from typing import NamedTuple
 
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
-                             QLabel, QPushButton, QVBoxLayout)
+                             QLabel, QMessageBox, QPushButton, QVBoxLayout)
 
 TOOLS = {
     "read_files": "Read files",
+    "read_pdf": "Read PDF",
+    "read_document": "Read Word and slides",
+    "read_spreadsheet": "Read spreadsheets",
     "search_codebase": "Search code",
     "editor": "Edit files",
     "apply_patch": "Apply patches",
     "web_search": "Search the web",
     "fetch_web_content": "Fetch web content",
-    "run_commands": "Run commands",
+    "sandbox_command": "Sandbox commands",
+    "run_commands": "Global commands",
 }
-READ_ONLY = {"read_files", "search_codebase", "web_search"}
+READ_ONLY = {"read_files", "read_pdf", "read_document", "read_spreadsheet", "search_codebase", "web_search"}
 
 
 def load_defaults(path):
@@ -26,69 +31,160 @@ def load_defaults(path):
     return set()
 
 
-def allowed(session, defaults):
+def allowed(session, defaults, settings=None):
+    settings = settings or {}
     available = READ_ONLY if session.mode == "plan" else TOOLS
-    return {t for t in available if session.auto_approve.get(t, t in defaults)}
+    return {t for t in available if auto_approved(t,settings,session.auto_approve,defaults)}
 
 
-class Permissions(QDialog):
-    def __init__(self, parent, session, defaults):
+def tool_enabled(tool,settings):
+    return settings.get(tool,"off" if tool=="run_commands" else "inherit") != "off"
+
+
+def auto_approved(tool,settings,overrides,defaults):
+    mode = settings.get(tool)
+    auto = tool in defaults if mode in (None,"inherit") else mode == "auto"
+    return tool_enabled(tool,settings) and overrides.get(tool,auto)
+
+
+class ToolRow(NamedTuple):
+    enabled: QCheckBox
+    agent: QComboBox
+    global_auto: QCheckBox
+    chat: QComboBox
+    effective: QLabel
+
+
+class AgentTools(QDialog):
+    def __init__(self, parent, session, catalog, settings, defaults):
         super().__init__(parent)
-        self.setWindowTitle("Auto-approve tools")
-        self.setMinimumWidth(500)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 20)
-        layout.setSpacing(12)
-        layout.addWidget(QLabel("Auto-approve", objectName="heading"))
-        layout.addWidget(QLabel("Global choices apply to all agents and persist across restarts.\n"
-                                "Chat overrides reset when you replace this chat or close Studio."))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(24)
-        grid.setVerticalSpacing(8)
-        for col, name in enumerate(("TOOL", "GLOBAL", session.name.upper() + "   /   THIS CHAT")):
-            grid.addWidget(QLabel(name, objectName="eyebrow"), 0, col)
+        self.setWindowTitle(session.name + " tools and approvals")
+        self.setMinimumWidth(805)
+        self.settings = settings
+        self.defaults = defaults
+        self.session = session
         self.rows = {}
-        for row, (tool, name) in enumerate(TOOLS.items(), 1):
-            check = QCheckBox("Allow")
-            check.setAccessibleName("Global " + name)
-            check.setChecked(tool in defaults)
-            choice = QComboBox()
-            choice.setAccessibleName("This chat " + name)
-            choice.addItems(["Use global", "Always ask", "Auto-approve"])
-            choice.setCurrentIndex((None, False, True).index(session.auto_approve.get(tool)))
-            self.rows[tool] = check, choice
-            grid.addWidget(QLabel(name), row, 0)
-            grid.addWidget(check, row, 1)
-            grid.addWidget(choice, row, 2)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22,18,22,18)
+        layout.setSpacing(11)
+        header = QHBoxLayout()
+        header.addWidget(QLabel("Tools and approvals", objectName="heading"))
+        header.addWidget(QLabel(session.name, objectName="status"))
+        header.addStretch()
+        self.count = QLabel("", objectName="soft")
+        header.addWidget(self.count)
+        layout.addLayout(header)
+        layout.addWidget(QLabel("Global and agent settings persist. Chat overrides reset when you replace the chat or close Studio."))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(17)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0,1)
+        for col, title in enumerate(("ENABLED", "GLOBAL AUTO", "THIS AGENT", "THIS CHAT", "IN EFFECT")):
+            grid.addWidget(QLabel(title, objectName="eyebrow"),0,col)
+        for tool,name in TOOLS.items():
+            if tool not in catalog:
+                continue
+            info = catalog[tool]
+            check = QCheckBox(name)
+            check.setToolTip(info.get("source","Cline SDK")+" / "+info["description"])
+            check.setChecked(tool_enabled(tool,settings))
+            global_auto = QCheckBox("Auto")
+            global_auto.setAccessibleName("Global auto-approval for "+name)
+            global_auto.setToolTip("Applies to every agent that follows the global setting.")
+            global_auto.setChecked(tool in defaults)
+            agent = QComboBox()
+            chat = QComboBox()
+            for combo,scope,inherit in ((agent,"Agent","Use global"),(chat,"Chat","Use agent")):
+                combo.setAccessibleName(scope+" approval for "+name)
+                combo.addItems([inherit,"Ask first","Auto-approve"])
+            agent.setCurrentIndex({"ask":1,"auto":2}.get(settings.get(tool),0))
+            chat.setCurrentIndex((None,False,True).index(session.auto_approve.get(tool)))
+            effective = QLabel()
+            effective.setMinimumWidth(94)
+            self.rows[tool] = ToolRow(check,agent,global_auto,chat,effective)
+            for col, widget in enumerate((check,global_auto,agent,chat,effective)):
+                grid.addWidget(widget,len(self.rows),col)
+            for widget in (check,global_auto):
+                widget.toggled.connect(self.refresh)
+            for combo in (agent,chat):
+                combo.currentIndexChanged.connect(self.refresh)
         layout.addLayout(grid)
-        warning = QLabel("Commands run with your Windows permissions. Tools can access files "
-                         "outside the selected folder. Web searches send the query to DuckDuckGo. Plan mode allows reads and searches.",
-                         objectName="warning")
+        self.refresh()
+        warning = QLabel("Sandbox commands stay in the working copy. Global commands can change files outside "
+                         "it with your Windows permissions. Web tools can send data online.",objectName="warning")
         warning.setWordWrap(True)
         layout.addWidget(warning)
-        info = QLabel("Saving also approves matching requests waiting in this chat. "
-                      "Requests already waiting in other chats still require review.")
-        info.setWordWrap(True)
-        layout.addWidget(info)
-        actions = QHBoxLayout()
-        reset = QPushButton("Clear these settings")
-        reset.clicked.connect(self.reset)
-        actions.addWidget(reset)
-        actions.addStretch()
-        for name, action in (("Cancel", self.reject), ("Save", self.accept)):
-            b = QPushButton(name, objectName="accent" if name == "Save" else "")
-            b.setAutoDefault(False)
-            b.clicked.connect(action)
-            actions.addWidget(b)
-        layout.addLayout(actions)
+        layout.addWidget(QLabel("Save applies to pending requests in this chat immediately. Running operations can finish.",objectName="soft"))
+        buttons = QHBoxLayout()
+        for title,action in (("Enable all",lambda: self.toggle_all(True)),
+                             ("Disable all",lambda: self.toggle_all(False)),
+                             ("Reset approvals",self.reset),("Cancel",self.reject),("Save",self.accept)):
+            if title == "Cancel":
+                buttons.addStretch()
+            button = QPushButton(title,objectName="accent" if title=="Save" else "")
+            button.setAutoDefault(False)
+            button.clicked.connect(action)
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
+
+    def refresh(self):
+        settings,overrides,defaults = self.choices()
+        auto = 0
+        for tool,row in self.rows.items():
+            enabled = row.enabled.isChecked()
+            row.agent.setEnabled(enabled)
+            row.chat.setEnabled(enabled)
+            if not enabled:
+                text,color = "Disabled","#8799b1"
+            elif self.session.mode == "plan" and tool not in READ_ONLY:
+                text,color = "Act only","#8799b1"
+            elif auto_approved(tool,settings,overrides,defaults):
+                text,color = "Auto-approve","#83e8e7"
+                auto += 1
+            else:
+                text,color = "Ask first","#ffd498"
+            row.effective.setText(text)
+            row.effective.setStyleSheet("color:"+color)
+        enabled = sum(row.enabled.isChecked() for row in self.rows.values())
+        self.count.setText(f"{enabled} of {len(self.rows)} enabled   /   {auto} auto-approved")
+
+    def accept(self):
+        settings,overrides,defaults = self.choices()
+        if tool_enabled("run_commands",settings) and not tool_enabled("run_commands",self.settings):
+            auto = auto_approved("run_commands",settings,overrides,defaults)
+            detail = "Commands will be auto-approved." if auto else "Each command requires approval."
+            if QMessageBox.question(self,"Enable global commands?",
+                    f"{self.session.name} can run a Windows shell outside its sandbox. {detail}",
+                    QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
+                return
+        super().accept()
+
+    def toggle_all(self, enabled):
+        for row in self.rows.values():
+            row.enabled.setChecked(enabled)
 
     def reset(self):
-        for check, choice in self.rows.values():
-            check.setChecked(False)
-            choice.setCurrentIndex(0)
+        for row in self.rows.values():
+            row.global_auto.setChecked(False)
+            row.agent.setCurrentIndex(0)
+            row.chat.setCurrentIndex(0)
 
     def choices(self):
-        defaults = {t for t, (check, _) in self.rows.items() if check.isChecked()}
-        overrides = {t: choice.currentIndex() == 2 for t, (_, choice) in self.rows.items()
-                     if choice.currentIndex()}
-        return overrides, defaults
+        settings = self.settings.copy()
+        overrides = self.session.auto_approve.copy()
+        defaults = self.defaults - self.rows.keys()
+        for tool,row in self.rows.items():
+            if row.global_auto.isChecked():
+                defaults.add(tool)
+            settings.pop(tool,None)
+            overrides.pop(tool,None)
+            if not row.enabled.isChecked():
+                settings[tool] = "off"
+                continue
+            if row.agent.currentIndex():
+                settings[tool] = "auto" if row.agent.currentIndex()==2 else "ask"
+            elif tool == "run_commands":
+                settings[tool] = "inherit"
+            if row.chat.currentIndex():
+                overrides[tool] = row.chat.currentIndex()==2
+        return settings,overrides,defaults

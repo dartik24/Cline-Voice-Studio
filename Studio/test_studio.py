@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import QObject, QEvent, Qt, pyqtSignal
+from PyQt5.QtCore import QObject, QEvent, Qt, QUrl, pyqtSignal
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 import studio
@@ -58,7 +58,8 @@ class Desktop(unittest.TestCase):
     def close_window(self):
         for s in self.win.sessions:
             s.busy = False
-        self.win.close()
+        with patch.object(studio.QMessageBox, "question", return_value=studio.QMessageBox.Yes):
+            self.win.close()
 
     def wait(self, condition):
         end = time.monotonic()+12
@@ -77,6 +78,185 @@ class Desktop(unittest.TestCase):
 
     def reply(self, s, kind, **data):
         self.win.receive(dict(id=s.id, turn=s.turn, type=kind, **data))
+
+    def test_memory_cleanup_and_reuse(self):
+        w = self.win
+        a,b = w.sessions
+        b.folder = a.folder
+        for line in ("Remember globally that my theme is midnight.",
+                     "Remember for this agent that our test color is yellow.",
+                     "Remember that this project uses a blue theme."):
+            w.entry.setPlainText(line)
+            w.submit()
+        self.assertFalse(w.runtime.messages)
+        w.run(a,"Which database?")
+        self.reply(a,"final",text="The project uses SQLite for storage.")
+        self.reply(a,"learn",revisions={})
+        w.run(b,"theme and storage")
+        notes = w.runtime.messages[-1]["memory"]
+        self.assertIn("SQLite",notes)
+        self.assertIn("midnight",notes)
+        self.assertIn("blue",notes)
+        self.assertNotIn("red.",notes)
+        self.assertNotIn("yellow",notes)
+        self.reply(b,"final",text="ok")
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+            w.delete_chat(w.items[a.id])
+            self.reply(a,"deleted")
+            self.assertNotIn("SQLite",w.memory.recall(b,"storage"))
+            self.assertTrue(w.memory.list(a,scope="Agent"))
+            w.delete_agent(0)
+        w.add_agent()
+        replacement = w.sessions[-1]
+        self.assertEqual(replacement.agent,a.agent)
+        self.assertFalse(w.memory.list(replacement,scope="Agent"))
+        self.assertIn("midnight",w.memory.recall(replacement,"theme"))
+        self.assertIn("blue",w.memory.recall(b,"theme"))
+
+    def test_single_exchange_learns_project_purpose_before_next_turn(self):
+        w = self.win
+        a,b = w.sessions
+        b.folder = a.folder
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        mock = (studio.APP/"mock_sdk.mjs").as_uri()
+        with patch.dict(os.environ, NODE_OPTIONS="--import="+mock):
+            w.run(a,"It is being used for research and development in an automated voice interface environment.")
+            self.wait(lambda: not a.busy)
+            self.assertEqual(a.messages[-1],["Cline","Got it."])
+            self.assertIn("project memory",w.footer.text().lower())
+            w.run(b,"What is the voice interface for?")
+            self.assertIn("automated voice interface",w.memory.recall(b,"research"))
+            self.wait(lambda: not b.busy)
+            self.assertEqual(b.messages[-1],["Cline","Research and development."])
+            self.assertEqual(len(w.memory.list(b)),1)
+
+    def test_explicit_project_summary_is_saved_as_one_note(self):
+        w = self.win
+        a,b = w.sessions
+        b.folder = a.folder
+        w.memory.configure(automatic=False)
+        prompt = "Great, can you provide a summary of what's the contents of this folder and save it in project memory?"
+        result = ("The folder contains game scripts and web assets.\n\n**Game logic:**\n"
+                  "* **frogger.py**: game logic.\n* **poker_game_v3.py**: poker.\n"
+                  "**Web assets:**\n* **style.css**: styles.\nI have noted these contents as the current state of the project.")
+        w.run(a,prompt)
+        self.reply(a,"final",text=result)
+        notes = w.memory.list(b)
+        self.assertEqual(len(notes),1)
+        self.assertEqual(notes[0]["scope"],"Project")
+        for name in ("frogger.py","poker_game_v3.py","style.css"):
+            self.assertIn(name,notes[0]["text"])
+        self.assertNotIn("**",notes[0]["text"])
+        self.assertNotIn("I have noted",notes[0]["text"])
+        self.assertIn("Saved to project memory",a.messages[-1][1])
+        w.run(a,prompt)
+        self.reply(a,"final",text=result)
+        self.assertEqual(len(w.memory.list(b)),1)
+        w.run(a,"Summarize the folder but do not save it in project memory.")
+        self.reply(a,"final",text="Private notes and spreadsheets.")
+        self.assertEqual(len(w.memory.list(b)),1)
+        w.run(a,prompt)
+        self.reply(a,"final",text="API key: sensitive data")
+        self.assertEqual(len(w.memory.list(b)),1)
+        self.assertIn("could not",a.messages[-1][1].lower())
+
+    def test_pending_is_a_status_and_not_a_scope(self):
+        w = self.win
+        w.memory.learn(w.active,"I updated service.py.",{"service.py":"one"},
+                       prompt="This project is for voice research.")
+        dialog = studio.MemoryDialog(w)
+        self.assertEqual({dialog.filter.itemText(i) for i in range(dialog.filter.count())},
+                         {"All scopes","Agent","Project","Global"})
+        dialog.filter.setCurrentText("Project")
+        self.assertEqual(dialog.notes.count(),2)
+        dialog.pending_only.click()
+        self.assertEqual(dialog.notes.count(),1)
+        self.assertIn("Project",dialog.notes.item(0).text())
+        self.assertIn("service.py",dialog.notes.item(0).text())
+        dialog.close()
+
+    def test_memory_dialog_controls(self):
+        w = self.win
+        dialog = studio.MemoryDialog(w)
+        dialog.scope.setCurrentText("Global")
+        dialog.text.setPlainText("Speak at a moderate pace.")
+        dialog.pin.setChecked(True)
+        dialog.save.click()
+        self.assertEqual(dialog.notes.count(),1)
+        self.assertTrue(w.memory.list(w.active)[0]["pinned"])
+        dialog.text.setPlainText("Speak slowly.")
+        dialog.save.click()
+        self.assertIn("slowly",w.memory.recall(w.active,"voice"))
+        dialog.enabled.click()
+        self.assertFalse(w.memory.recall(w.active,"voice"))
+        dialog.enabled.click()
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+            dialog.remove.click()
+        self.assertFalse(w.memory.list(w.active))
+        dialog.close()
+
+    def test_learned_notes_shared_after_merge(self):
+        w = self.win
+        a,b = w.sessions
+        b.folder = a.folder
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        mock = (studio.APP/"mock_sdk.mjs").as_uri()
+        with patch.dict(os.environ, NODE_OPTIONS="--import="+mock):
+            w.set_tools(a, overrides={"editor":True})
+            w.run(a,"write test mint.txt")
+            self.wait(lambda: w.memory.pending(a.id))
+            self.assertIn("Pending",w.memory.recall(b,"mint"))
+            with patch.object(studio.MergeReview, "exec_", return_value=1):
+                w.merge_button.click()
+                self.wait(lambda: not w.file_job)
+            self.assertFalse(w.memory.pending(a.id))
+            w.run(b,"memory probe")
+            self.wait(lambda: not b.busy)
+            self.assertEqual(b.messages[-1],["Cline","Memory matches 1"])
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+                w.delete_chat(w.items[a.id])
+                self.wait(lambda: not w.deleting)
+            w.run(b,"memory probe")
+            self.wait(lambda: not b.busy)
+            self.assertEqual(b.messages[-1],["Cline","Memory matches 0"])
+
+    def test_context_meter_tracks_only_the_active_chat(self):
+        w = self.win
+        a, b = w.sessions
+        self.assertFalse(w.compress_button.isEnabled())
+        w.run(a, "test")
+        self.reply(a, "ready", limit=16000, sandbox="ready")
+        self.reply(a, "usage", limit=16000, used=12000)
+        self.assertTrue(w.sandbox_button.isEnabled())
+        self.assertEqual(w.context_bar.value(), 75)
+        self.assertFalse(w.compress_button.isEnabled())
+        self.reply(a, "final", text="First response.")
+        w.speech.finished.emit(True)
+        w.compress_button.click()
+        self.assertEqual(w.runtime.messages[-1]["op"], "compact")
+        self.assertFalse(w.compress_button.isEnabled())
+        self.reply(a, "compression", phase="started")
+        self.assertIn("Compressing", w.context_label.text())
+        w.speech.cue.assert_called_once()
+        self.choose(1)
+        self.assertEqual(w.context_bar.value(), 0)
+        self.reply(a, "compacted", changed=True, used=3200, limit=16000)
+        self.assertFalse(a.busy)
+        self.assertIsNone(b.used)
+        self.choose(0)
+        self.assertEqual(w.context_bar.value(), 20)
+        self.assertIn("First response.", w.log.toPlainText())
+        restored = studio.Session.load(w.history_dir/(a.id+".json"))
+        self.assertEqual(restored.used, 3200)
+        self.assertTrue(restored.sandboxed)
+        self.assertTrue(w.compress_button.isEnabled())
+        w.compress_button.click()
+        self.reply(a, "error", text="Model unavailable")
+        self.assertFalse(a.compressing)
+        self.assertEqual(w.context_bar.value(), 20)
+        self.assertTrue(w.compress_button.isEnabled())
 
     def test_orbit_add_hover_and_switch(self):
         w = self.win
@@ -199,16 +379,165 @@ class Desktop(unittest.TestCase):
         self.assertEqual(w.runtime.messages[-1]["prompt"], "spoken follow-up")
         w.speech.say.assert_called_with("Next report.")
 
+    def test_command_access_is_independent_per_agent_and_persists(self):
+        w = self.win
+        self.assertFalse(hasattr(w,"sandbox_only"))
+        catalog = {t:{"description":t} for t in ("run_commands","sandbox_command")}
+        a,b = w.sessions
+        dialog = studio.AgentTools(w,a,catalog,{},set())
+        sandbox = dialog.rows["sandbox_command"]
+        shell = dialog.rows["run_commands"]
+        self.assertTrue(sandbox.enabled.isChecked())
+        self.assertFalse(shell.enabled.isChecked())
+        sandbox.agent.setCurrentText("Auto-approve")
+        shell.enabled.click()
+        shell.agent.setCurrentText("Ask first")
+        w.set_tools(a,*dialog.choices())
+        dialog.close()
+        self.close_window()
+        self.win = w = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
+        a,b = w.sessions
+        w.run(b,"work")
+        self.assertFalse(w.runtime.messages[-1]["allowShell"])
+        w.run(a,"work")
+        self.assertTrue(w.runtime.messages[-1]["allowShell"])
+        self.reply(a,"approval",token="shell",tool="run_commands",input={})
+        self.assertIn("shell",a.requests)
+        self.reply(a,"approval",token="safe",tool="sandbox_command",input={})
+        self.assertTrue(w.runtime.messages[-1]["approve"])
+        self.assertIn("shell",a.requests)
+        w.set_tools(a,{"sandbox_command":"auto","run_commands":"off"})
+        self.assertFalse(a.requests)
+        self.assertEqual([m["id"] for m in w.runtime.messages if m["op"]=="tools" and not m["allowShell"]],[a.id])
+        for s in w.sessions:
+            w.set_tools(s, overrides={"run_commands":True}, defaults={"web_search","fetch_web_content"})
+            self.reply(s,"approval",token="late",tool="run_commands",input={})
+            self.assertFalse(w.runtime.messages[-1]["approve"])
+            self.reply(s,"final",text="done")
+        w.set_tools(a,{"run_commands":"auto"})
+        w.remove_agent(a)
+        w.add_agent()
+        w.select(1)
+        self.assertEqual(w.active.agent,1)
+        w.run(w.active,"hello")
+        self.assertFalse(w.runtime.messages[-1]["allowShell"])
+
+    def test_legacy_command_settings_migrate_to_the_previous_tool(self):
+        path = self.base/"old.json"
+        studio.write_json(path,{"agents":[1,2],"legacy":{},"unrestricted":[2],
+                                "tools":{"1":{"run_commands":"auto"},"2":{"run_commands":"ask"}}})
+        roster = studio.Roster(path,[])
+        self.assertEqual(roster.tools[1].get("sandbox_command"),"auto")
+        self.assertNotIn("run_commands",roster.tools[1])
+        self.assertEqual(roster.tools[2]["run_commands"],"ask")
+        self.assertEqual(roster.tools[2]["sandbox_command"],"off")
+        roster.save()
+        self.assertEqual(studio.Roster(path,[]).tools,roster.tools)
+
+    def test_agent_tool_panel_and_restart(self):
+        w = self.win
+        a,b = w.sessions
+        catalog = {name:dict(description="SDK "+name) for name in ("read_files","editor","web_search")}
+        w.receive(dict(type="online",tools=catalog))
+        self.assertTrue(hasattr(w,"tools_button"))
+        panel = studio.AgentTools(w,a,catalog,{},set())
+        self.assertEqual(set(panel.rows),set(catalog))
+        self.assertFalse(hasattr(w,"approvals"))
+        check,choice = panel.rows["editor"].enabled, panel.rows["editor"].agent
+        check.click()
+        self.assertFalse(choice.isEnabled())
+        panel.rows["web_search"].agent.setCurrentText("Auto-approve")
+        panel.rows["read_files"].agent.setCurrentText("Ask first")
+        with patch.object(studio,"AgentTools",return_value=panel):
+            panel.accept()
+            with patch.object(panel,"exec_",return_value=1):
+                w.tools_button.click()
+        w.new()
+        w.run(w.active,"test")
+        self.assertEqual(w.runtime.messages[-1]["disabled"],["editor"])
+        self.reply(w.active,"final",text="OK")
+        w.run(b,"test")
+        self.assertEqual(w.runtime.messages[-1]["disabled"],[])
+        self.reply(b,"approval",token="b",tool="web_search",input={})
+        self.assertIn("b",b.requests)
+        self.reply(b,"final",text="OK")
+        self.close_window()
+        self.win = w = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
+        w.receive(dict(type="online",tools=catalog))
+        s = w.active
+        w.set_tools(s, overrides={}, defaults={"read_files","editor"})
+        w.run(s,"test")
+        self.assertEqual(w.runtime.messages[-1]["disabled"],["editor"])
+        self.reply(s,"approval",token="a",tool="web_search",input={})
+        self.assertTrue(w.runtime.messages[-1]["approve"])
+        self.reply(s,"approval",token="r",tool="read_files",input={})
+        self.assertIn("r",s.requests)
+        self.reply(s,"approval",token="e",tool="editor",input={})
+        self.assertFalse(w.runtime.messages[-1]["approve"])
+        self.assertNotIn("e",s.requests)
+
+    def test_agent_tools_live_changes_and_number_reuse(self):
+        w = self.win
+        a,b = w.sessions
+        w.run(b,"review")
+        self.reply(b,"approval",token="edit",tool="editor",input={})
+        self.reply(b,"approval",token="read",tool="read_files",input={})
+        self.assertTrue(hasattr(w,"set_tools"))
+        w.set_tools(b,{"editor":"off","read_files":"auto"})
+        self.assertFalse(b.requests)
+        updates = [msg for msg in w.runtime.messages if msg["op"]=="tools"]
+        self.assertEqual(updates[-1]["disabled"],["editor"])
+        self.assertEqual(updates[-1]["id"],b.id)
+        answers = {m["token"]:m["approve"] for m in w.runtime.messages if m["op"]=="answer"}
+        self.assertEqual(answers,{"edit":False,"read":True})
+        self.reply(b,"final",text="OK")
+        w.remove_agent(b)
+        w.add_agent()
+        new = w.sessions[-1]
+        self.assertEqual(new.agent,2)
+        w.run(new,"test")
+        self.assertEqual(w.runtime.messages[-1]["disabled"],[])
+        self.reply(new,"approval",token="read",tool="read_files",input={})
+        self.assertIn("read",new.requests)
+
+    def test_sdk_tools_panel_blocks_and_restores_agent_access(self):
+        w = self.win
+        s = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        mock = (studio.APP/"mock_sdk.mjs").as_uri()
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+mock):
+            w.runtime.start()
+            self.wait(lambda: w.tools_button.isEnabled())
+            dialog = studio.AgentTools(w,s,w.catalog,{},set())
+            dialog.toggle_all(False)
+            w.set_tools(s,*dialog.choices())
+            w.run(s,"list offered tools")
+            self.wait(lambda: not s.busy)
+            self.assertEqual(s.messages[-1],["Cline","[]"])
+            dialog.toggle_all(True)
+            w.set_tools(s,*dialog.choices())
+            w.run(s,"request a read")
+            self.wait(lambda: s.requests)
+            w.resize(1030,700)
+            QTest.qWait(40)
+            self.assertLessEqual(w.minimumSizeHint().width(),w.minimumWidth())
+            dialog.rows["read_files"].agent.setCurrentText("Auto-approve")
+            w.set_tools(s,*dialog.choices())
+            self.wait(lambda: not s.busy)
+            self.assertIn("Auto-approved",w.log.toPlainText())
+            dialog.close()
+
     def test_auto_approval_is_scoped_and_plan_stays_read_only(self):
         w = self.win
         a, b = w.sessions
         w.run(a, "check")
         self.reply(a, "approval", token="a1", tool="read_files", input={})
         self.assertIn("a1", a.requests)
-        w.set_approvals(a, {"read_files": True, "run_commands": True, "unknown": True}, set())
+        w.set_tools(a, overrides={"read_files": True, "run_commands": True, "unknown": True})
         self.assertFalse(a.requests)
         self.assertTrue(w.runtime.messages[-1]["approve"])
-        self.assertIn("Auto-approved read_files", w.log.toPlainText())
+        self.assertIn("Auto-approved", w.log.toPlainText())
         self.choose(1)
         w.run(b, "second")
         self.reply(b, "approval", token="b1", tool="read_files", input={})
@@ -223,7 +552,7 @@ class Desktop(unittest.TestCase):
         self.choose(0)
         w.mode.setCurrentText("Plan")
         w.run(a, "plan")
-        self.reply(a, "approval", token="cmd", tool="run_commands", input={})
+        self.reply(a, "approval", token="cmd", tool="sandbox_command", input={})
         self.assertNotEqual(w.runtime.messages[-1].get("token"), "cmd")
         self.reply(a, "final", text="done")
         w.new()
@@ -232,12 +561,12 @@ class Desktop(unittest.TestCase):
     def test_global_defaults_and_chat_denials(self):
         w = self.win
         a, b = w.sessions
-        dialog = studio.Permissions(w, a, w.defaults)
-        read, override = dialog.rows["read_files"]
+        dialog = studio.AgentTools(w,a,{"read_files":{"description":"Read files"}},{},w.defaults)
+        read, override = dialog.rows["read_files"].global_auto,dialog.rows["read_files"].chat
         self.assertFalse(read.isChecked())
         read.setChecked(True)
         override.setCurrentIndex(1)
-        w.set_approvals(a, *dialog.choices())
+        w.set_tools(a, *dialog.choices())
         self.assertEqual(studio.load_defaults(w.settings_path), {"read_files"})
         self.assertEqual(studio.allowed(a, w.defaults), set())
         self.assertEqual(studio.allowed(b, w.defaults), {"read_files"})
@@ -249,8 +578,28 @@ class Desktop(unittest.TestCase):
         self.assertEqual(w.runtime.messages[-1]["token"], "pass")
         self.assertTrue(w.runtime.messages[-1]["approve"])
         dialog.reset()
-        w.set_approvals(a, *dialog.choices())
+        w.set_tools(a, *dialog.choices())
         self.assertFalse(studio.load_defaults(w.settings_path))
+        dialog.close()
+
+    def test_merged_approvals_do_not_release_requests_halfway_through_save(self):
+        w = self.win
+        a = w.active
+        w.run(a,"read a PDF")
+        self.reply(a,"approval",token="pdf",tool="read_pdf",input={"path":"brief.pdf"})
+        dialog = studio.AgentTools(w,a,{"read_pdf":{"description":"PDF"}},{},set())
+        row = dialog.rows["read_pdf"]
+        row.global_auto.click()
+        self.assertIn("Auto",row.effective.text())
+        row.chat.setCurrentText("Ask first")
+        self.assertIn("Ask",row.effective.text())
+        w.set_tools(a,*dialog.choices())
+        self.assertIn("pdf",a.requests)
+        row.enabled.click()
+        self.assertFalse(row.chat.isEnabled())
+        w.set_tools(a,*dialog.choices())
+        self.assertFalse(w.runtime.messages[-1]["approve"])
+        self.assertFalse(a.requests)
         dialog.close()
 
     def test_approval_routing_and_readback(self):
@@ -336,9 +685,11 @@ class Desktop(unittest.TestCase):
         self.reply(a, "activity", tool="web_search", failed=False)
         self.assertTrue(a.thinking)
         self.choose(0)
-        w.cancel()
+        with patch.object(studio.QMessageBox, "question", return_value=studio.QMessageBox.Yes):
+            w.cancel()
         self.assertFalse(a.thinking)
         self.reply(a, "cancelled")
+        self.reply(a, "released")
         self.assertFalse(a.thinking)
 
     def test_speech_dates_and_units(self):
@@ -417,6 +768,51 @@ class Desktop(unittest.TestCase):
         w.speech.stop.assert_called_once()
         w.speech.say.assert_called_with("Agent 02")
 
+    def test_expand_action_details_per_chat_and_restore(self):
+        w = self.win
+        s = w.active
+        w.run(s,"update two files")
+        for token in ("one","two"):
+            self.reply(s,"approval",token=token,tool="editor",
+                       input={"path":token+".py","old_text":"old","new_text":"<new> & improved"})
+            w.answer(True)
+        self.reply(s,"activity",token="two",tool="editor",failed=True)
+        self.reply(s,"activity",token="one",tool="editor",failed=False)
+        self.reply(s,"final",text="Finished.")
+        self.assertIn("Edited file",w.log.toPlainText())
+        self.assertIn("failed",w.log.toPlainText().lower())
+        self.assertNotIn("one.py",w.log.toPlainText())
+        link = QUrl(f"action:{s.id}:1")
+        w.log.anchorClicked.emit(link)
+        self.assertIn("one.py",w.log.toPlainText())
+        self.assertNotIn("two.py",w.log.toPlainText())
+        self.assertIn("<new> & improved",w.log.toPlainText())
+        w.log.anchorClicked.emit(link)
+        self.assertNotIn("one.py",w.log.toPlainText())
+        w.new()
+        w.log.anchorClicked.emit(link)
+        self.assertNotIn("one.py",w.log.toPlainText())
+        w.restore(w.items[s.id])
+        self.assertNotIn("one.py",w.log.toPlainText())
+        w.log.anchorClicked.emit(link)
+        self.assertIn("one.py",w.log.toPlainText())
+
+    def test_action_details_mask_credentials_and_do_not_speak_command(self):
+        w = self.win
+        s = w.active
+        w.set_tools(s,{"run_commands":"auto"})
+        w.run(s,"check environment")
+        self.reply(s,"approval",token="cmd",tool="run_commands",
+                   input={"commands":["python -V","example --password confidential"]})
+        self.reply(s,"activity",token="cmd",tool="run_commands",failed=False)
+        self.reply(s,"final",text="Done.")
+        self.assertNotIn("python -V",w.log.toPlainText())
+        w.log.anchorClicked.emit(QUrl(f"action:{s.id}:1"))
+        self.assertIn("python -V",w.log.toPlainText())
+        self.assertNotIn("confidential",w.log.toPlainText())
+        self.assertNotIn("confidential",(w.history_dir/(s.id+".json")).read_text(encoding="utf-8"))
+        self.assertNotIn("python -V",str(w.speech.cue.call_args_list))
+
     def test_approval_cues_and_activity_groups_once_per_turn(self):
         w = self.win
         s = w.active
@@ -448,7 +844,7 @@ class Desktop(unittest.TestCase):
     def test_approval_priority_stale_cues_and_automatic_actions(self):
         w = self.win
         a, b = w.sessions
-        w.set_approvals(b, {"read_files": True}, set())
+        w.set_tools(b, overrides={"read_files": True})
         w.run(a, "first")
         self.reply(a, "final", text="Speaking now")
         w.run(a, "second")
@@ -457,7 +853,7 @@ class Desktop(unittest.TestCase):
         self.reply(b, "approval", token="auto", tool="read_files", input={})
         self.reply(b, "approval", token="gone", tool="apply_patch", input={})
         w.respond(b, "gone", False)
-        self.reply(b, "approval", token="cmd", tool="run_commands", input={})
+        self.reply(b, "approval", token="cmd", tool="sandbox_command", input={})
         w.speech.cue.assert_not_called()
         w.speech.stop.assert_not_called()
         w.speech.finished.emit(True)
@@ -609,6 +1005,90 @@ class Desktop(unittest.TestCase):
         self.assertEqual(w.active.agent, 1)
         self.assertTrue(w.isEnabled())
 
+    def test_new_session_and_agent_deletion_only_remove_owned_copies(self):
+        w = self.win
+        a,b = w.sessions
+        for s in (a,b):
+            w.run(s,"test")
+            w.sandbox_path(s).mkdir(parents=True)
+            self.reply(s,"ready",sandbox=str(w.sandbox_path(s)))
+            self.reply(s,"final",text="Done")
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No):
+            w.new()
+        self.assertTrue(w.sandbox_path(a).exists())
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+            w.new()
+            self.reply(a,"released")
+            self.assertNotEqual(w.active.id,a.id)
+            self.assertFalse(w.sandbox_path(a).exists())
+            self.assertTrue(w.sandbox_path(b).exists())
+            w.delete_agent(1)
+            self.reply(b,"deleted")
+        self.assertFalse(w.sandbox_path(b).exists())
+        self.assertTrue(Path(b.folder).exists())
+
+    def test_merge_review_excludes_deletions_and_conflicts(self):
+        w, s = self.win, self.win.active
+        result = dict(source=s.folder, files=[dict(path=k,kind=k) for k in ("Add","Update","Delete","Conflict")])
+        dialog = studio.MergeReview(w,s,result)
+        self.assertEqual(dialog.selected(),["Add","Update"])
+        self.assertFalse(dialog.files.item(3).flags() & Qt.ItemIsEnabled)
+        dialog.files.item(2).setCheckState(Qt.Checked)
+        self.assertEqual(dialog.selected(),["Add","Update","Delete"])
+        dialog.close()
+
+    def test_merge_end_and_reopen_with_sdk(self):
+        w, s = self.win, self.win.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        mock = (studio.APP/"mock_sdk.mjs").as_uri()
+        with patch.dict(os.environ, NODE_OPTIONS="--import="+mock):
+            w.run(s,"hello")
+            self.wait(lambda: not s.busy)
+            sandbox = w.sandbox_path(s)
+            (sandbox/"new.txt").write_text("first")
+            with patch.object(studio.MergeReview, "exec_", return_value=1):
+                w.merge_button.click()
+                self.wait(lambda: not w.file_job)
+            self.assertEqual((Path(s.folder)/"new.txt").read_text(),"first")
+            (sandbox/"new.txt").write_text("second")
+            w.sandbox_operation(s,"finish")
+            self.wait(lambda: not w.file_job)
+            self.assertFalse(sandbox.exists())
+            self.assertFalse(s.sandboxed)
+            self.assertTrue(s.ready)
+            w.run(s,"prior context")
+            self.wait(lambda: not s.busy)
+            self.assertIn("Context found",w.log.toPlainText())
+            self.assertEqual((sandbox/"new.txt").read_text(),"first")
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No):
+                self.assertFalse(w.close())
+            self.assertTrue(sandbox.exists())
+            self.close_window()
+            self.assertFalse(sandbox.exists())
+            self.assertFalse(studio.Session.load(w.history_dir/(s.id+".json")).sandboxed)
+
+    def test_cancel_discards_only_on_confirmation_and_interrupt_keeps_copy(self):
+        w, s = self.win, self.win.active
+        w.run(s,"first")
+        path = w.sandbox_path(s)
+        path.mkdir(parents=True)
+        self.reply(s,"ready",sandbox=str(path))
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No):
+            w.cancel()
+        self.assertFalse(s.stopping)
+        w.entry.setPlainText("correction")
+        w.submit()
+        self.reply(s,"cancelled")
+        self.assertTrue(path.exists())
+        self.assertTrue(s.busy)
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+            w.cancel()
+        self.reply(s,"cancelled")
+        self.assertEqual(w.runtime.messages[-1]["op"],"finish")
+        self.reply(s,"released")
+        self.assertFalse(path.exists())
+
     def test_sdk_auto_approve_read_and_delete(self):
         w = self.win
         w.runtime = studio.Runtime(self.base, w)
@@ -616,16 +1096,19 @@ class Desktop(unittest.TestCase):
         mock = (studio.APP/"mock_sdk.mjs").as_uri()
         (Path(w.active.folder)/"example.txt").write_text("Example")
         with patch.dict(os.environ, NODE_OPTIONS="--import="+mock):
-            w.set_approvals(w.active, {}, {"read_files"})
+            w.set_tools(w.active, overrides={}, defaults={"read_files"})
             w.entry.setPlainText("request a read")
             w.submit()
             self.wait(lambda: not w.active.busy)
-            self.assertIn("Auto-approved read_files", w.log.toPlainText())
+            self.assertIn("Auto-approved", w.log.toPlainText())
             self.assertIn("Simulated final", w.log.toPlainText())
+            sandbox = w.sandbox_path(w.active)
+            self.assertTrue(sandbox.exists())
             with patch.object(studio.QMessageBox, "question", return_value=studio.QMessageBox.Yes):
                 w.delete_chat(w.recent.item(0))
             self.wait(lambda: not w.deleting)
             self.assertFalse(w.items)
+            self.assertFalse(sandbox.exists())
             self.assertFalse(w.active.messages)
             self.assertEqual(len(w.sessions), 2)
 

@@ -5,6 +5,7 @@ from pathlib import Path
 from queue import Queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -26,7 +27,7 @@ class Runtime(QObject):
 
     def start(self):
         if self.worker is None or self.worker.poll() is not None:
-            env = dict(os.environ, CLINE_DIR=str(self.folder/"sdk"),
+            env = dict(os.environ, STUDIO_PYTHON=sys.executable, CLINE_DIR=str(self.folder/"sdk"),
                        CLINE_DATA_DIR=str(self.folder/"sdk/data"))
             self.worker = subprocess.Popen(
                 [shutil.which("node") or "node", str(APP/"worker.mjs")], cwd=APP, env=env,
@@ -87,8 +88,17 @@ class Session:
         self.id = uuid.uuid4().hex
         self.folder = folder
         self.model = model
+        self.sandboxed = False
+        self.used = None
+        self.limit = None
+        self.estimated = False
+        self.compressing = False
+        self.manual_compression = False
         self.mode = "act"
         self.messages = []
+        self.action_details = {}
+        self.pending_actions = {}
+        self.expanded_actions = set()
         self.draft = ""
         self.ready = False
         self.turn = 0
@@ -99,6 +109,8 @@ class Session:
         self.command = None
         self.running_tools = 0
         self.redirect = None
+        self.discard_on_stop = False
+        self.learn_reply = None
         self.unread = False
 
     @property
@@ -113,6 +125,8 @@ class Session:
     def status(self):
         if self.stopping:
             return "Stopping"
+        if self.compressing:
+            return "Compressing"
         if self.requests:
             return "Needs approval"
         if self.command:
@@ -130,7 +144,8 @@ class Session:
 
     def save(self, folder):
         data = {key: getattr(self, key) for key in ("id", "agent", "legacy", "folder", "model", "mode",
-                                                    "messages", "ready", "turn")}
+                                                    "messages", "action_details", "ready", "turn", "sandboxed",
+                                                    "used", "limit", "estimated")}
         data["updated"] = time.time()
         path = folder/(self.id + ".json")
         write_json(path, data)
@@ -151,9 +166,19 @@ class Session:
                 isinstance(row, list) and len(row) == 2 and all(isinstance(v, str) for v in row)
                 for row in session.messages):
             raise ValueError("Invalid messages")
+        details = data.get("action_details",{})
+        if isinstance(details,dict):
+            session.action_details = {i:details[str(i)] for i,(role,_) in enumerate(session.messages)
+                                      if role=="Studio" and isinstance(details.get(str(i)),str)}
         session.mode = data["mode"]
         session.turn = data["turn"]
         session.ready = data["ready"]
+        session.sandboxed = data.get("sandboxed") is True
+        session.estimated = data.get("estimated") is True
+        for key in ("used", "limit"):
+            value = data.get(key)
+            if type(value) is int and value > 0:
+                setattr(session, key, value)
         return session
 
 
@@ -176,11 +201,15 @@ class Roster:
             numbers = data["agents"]
             prior = data["legacy"]
             muted = data.get("muted", [])
+            tools = data.get("tools", {})
+            split = data.get("splitCommands") is True
+            unrestricted = data.get("unrestricted", [])
             if (not isinstance(numbers, list) or not isinstance(prior, dict)
                     or not all(type(n) is int and n > 0 for n in numbers + list(prior.values()))):
                 raise ValueError("Invalid agent list")
         except (KeyError, TypeError, ValueError, OSError):
-            numbers, prior, muted = [1, 2], {}, []
+            numbers, prior, muted, tools, unrestricted = [1, 2], {}, [], {}, []
+            split = True
         self.muted = {n for n in muted if type(n) is int} if isinstance(muted, list) else set()
         self.numbers = set(numbers)
         self.legacy = {}
@@ -202,7 +231,26 @@ class Roster:
         self.numbers.update(taken)
         if not self.numbers:
             self.numbers.add(1)
+        self.tools = {}
+        if isinstance(tools, dict):
+            for number in self.numbers:
+                choices = tools.get(str(number))
+                if isinstance(choices, dict):
+                    self.tools[number] = {name:mode for name,mode in choices.items()
+                                          if mode in ("off","ask","auto","inherit")}
+        if not split:
+            # The old command rule applied only to the command tool that was selected.
+            shell_agents = {n for n in unrestricted if type(n) is int} if isinstance(unrestricted,list) else set()
+            for number in self.numbers:
+                rules = self.tools.setdefault(number,{})
+                if number in shell_agents:
+                    rules.setdefault("run_commands","inherit")
+                    rules["sandbox_command"] = "off"
+                elif "run_commands" in rules:
+                    rules["sandbox_command"] = rules.pop("run_commands")
 
     def save(self):
         write_json(self.path, {"agents": sorted(self.numbers), "legacy": self.legacy,
-                               "muted": sorted(self.muted & self.numbers)})
+                               "splitCommands": True,
+                               "muted": sorted(self.muted & self.numbers),
+                               "tools": {str(n):v for n,v in self.tools.items() if n in self.numbers and v}})

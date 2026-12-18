@@ -3,6 +3,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 let searches = 0;
 globalThis.fetch = async (url, options) => {
   const target = new URL(url);
+  if (target.href === "http://127.0.0.1:11434/api/show")
+    return Response.json({parameters:JSON.parse(options.body).model==="small-test" ? "num_ctx 8192" : "num_ctx 32768"});
   if (target.origin === "https://html.duckduckgo.com" && target.pathname === "/html/") {
     searches++;
     const q = target.searchParams.get("q");
@@ -19,20 +21,50 @@ globalThis.fetch = async (url, options) => {
   const last=history.at(-1);
   const prompt=typeof last.content==="string" ? last.content : JSON.stringify(last.content);
   const model=body.model;
+  if (model==="small-test" && body.options?.num_ctx !== 8192)
+    throw Error("Unexpected context size "+body.options?.num_ctx);
   const message={role:"assistant",content:"Simulated final for "+model};
-  if (last.role==="user" && prompt.startsWith("search test ")) {
+  if (last.role==="user" && prompt.startsWith("probe document ")) {
+    message.content="";
+    message.tool_calls=[{function:JSON.parse(prompt.slice(15))}];
+  } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).startsWith("probe document "))) {
+    message.content=prompt.slice(0,650);
+  } else if (last.role==="user" && prompt.startsWith("sandbox operation ")) {
+    message.content="";
+    message.tool_calls=[{function:{name:"sandbox_command",arguments:JSON.parse(prompt.slice(18))}}];
+  } else if (last.role==="user" && prompt==="request shell") {
+    message.content="";
+    message.tool_calls=[{function:{name:"run_commands",arguments:{commands:["echo hello"]}}}];
+  } else if (prompt.includes("list offered tools")) {
+    message.content=JSON.stringify((body.tools || []).map(t=>t.function.name).sort());
+  } else if (prompt.includes("What is the voice interface for?")) {
+    message.content=JSON.stringify(history).includes("automated voice interface environment") ? "Research and development." : "Unknown.";
+  } else if (prompt.includes("automated voice interface environment")) {
+    message.content="Got it.";
+  } else if (prompt.includes("memory probe")) {
+    const count = JSON.stringify(history).split("studio-mint-481").length - 1;
+    message.content="Memory matches "+count;
+  } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).includes("write test mint.txt"))) {
+    message.content="I added mint.txt for studio-mint-481.";
+  } else if (last.role==="user" && prompt.includes("search test ")) {
     const tool = body.tools?.find(t=>t.function.name==="web_search");
     if (!tool) throw Error("Missing web_search tool: "+body.tools?.map(t=>t.function.name));
     if (!history[0].content.includes("spoken") || !history[0].content.includes("web_search"))
       throw Error("Missing voice and search instructions");
     message.content="";
-    message.tool_calls=[{function:{name:"web_search", arguments:{query:prompt.slice(12)}}}];
-  } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).startsWith("search test "))) {
+    message.tool_calls=[{function:{name:"web_search", arguments:{query:prompt.split("search test ").at(-1)}}}];
+  } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).includes("search test "))) {
     const found = prompt.includes("lunar example") && prompt.includes("https://example.org/tides");
     message.content="Search calls "+searches+". "+(found ? "Found results." : "No results.");
+  } else if (last.role==="user" && prompt.startsWith("write test ")) {
+    message.content="";
+    message.tool_calls=[{function:{name:"editor",arguments:{path:prompt.slice(11),old_text:"",new_text:"private change"}}}];
   } else if (last.role==="user" && prompt.includes("request a read")) {
     message.content="";
     message.tool_calls=[{function:{name:"read_files",arguments:{files:[{path:"example.txt"}]}}}];
+  } else if (prompt.includes("check compressed context")) {
+    message.content=history.length < 9 && history.some(m=>String(m.content).includes("Simulated final"))
+      ? "Compressed context found" : "Missing summary";
   } else if (prompt.includes("prior context")) {
     message.content=history.some(m=>m.role==="assistant" && m.content?.includes("Simulated final"))?"Context found":"Context missing";
   } else if (prompt.includes("slow reply")) {

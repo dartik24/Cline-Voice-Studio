@@ -67,14 +67,12 @@ the voice tool, internal reasoning and tool logs. Fenced code stays on screen.
 During an avatar turn the voice server defers tool requests to avoid duplicate
 speech. Standalone voice tool requests still work between turns.
 
-Google gTTS is the primary voice. When Windows reports a network connection,
-spoken text (including complete replies) is sent to Google. With no connection,
-or if Google times out or fails, the server uses the default Windows SAPI
-voice on this computer. A failed download is discarded before playback.
-The next reply tries Google again when a network connection is available.
+The shared voice server uses the local Piper English voice installed by
+`Setup.cmd`. If the model is missing or synthesis fails, the server uses
+the default Windows SAPI voice. Speech synthesis works offline.
 
-Both voices play through ffplay at 1.5x and drive the avatar animation.
-Press Space to interrupt playback and talk. Offline speech requires a
+Both voices play through ffplay at 1.2x and drive the avatar animation.
+Press Space to interrupt playback and talk. Fallback speech requires a
 Windows desktop voice and pywin32 in the project virtual environment.
 
 ## Voice animation

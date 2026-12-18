@@ -15,6 +15,8 @@ if not exist "%PY%" (
 "%PY%" -m pip check || exit /b 1
 call npm.cmd ci --prefix Studio --ignore-scripts --no-audit --no-fund || exit /b 1
 if /i "%~1"=="--no-model" goto :done
+echo Preparing local Piper speech...
+"%PY%" -B scripts\install_voice.py || echo Piper download failed. Windows speech will be used. Rerun setup to retry.
 echo Preparing the English Whisper model for offline use...
 "%PY%" -c "from faster_whisper import WhisperModel; WhisperModel('small.en', device='cpu', compute_type='int8')" || exit /b 1
 :done

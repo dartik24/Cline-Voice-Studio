@@ -9,7 +9,7 @@ Cline Voice Studio is a native Windows app for giving coding tasks to Cline agen
 [Install on Windows](#install-on-windows) | [Try a first task](#try-a-first-task) | [Voice controls](#voice-controls) | [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
-> **Read replies** is on by default. When online, Studio sends spoken reply text to Google gTTS. Turn it off for each agent **before** sending sensitive prompts. Microphone transcription uses local Whisper. Approved web searches send the query to DuckDuckGo. See the [audio and privacy guide](docs/studio.md#audio-and-privacy).
+> Each chat works in a private copy. Click **Merge...** to review and apply files to the original project. **Closing Studio discards unmerged work after confirmation.** New agents have **Sandbox commands** enabled. Enabling **Global commands** allows approved shell commands to use your Windows permissions. Whisper and Piper run locally. Approved web searches send the query to DuckDuckGo. See the [Studio guide](docs/studio.md).
 
 ## Install on Windows
 
@@ -76,7 +76,7 @@ From the project folder, run the setup script once.
 .\Setup.cmd
 ```
 
-Setup creates a local `.venv`, installs and checks the Python packages, installs the pinned Cline SDK dependencies, and downloads Whisper's English `small.en` model into your user cache. You don't need to activate the virtual environment manually.
+Setup creates a local `.venv`, checks the Python packages and installs the pinned Cline SDK dependencies. It downloads Whisper's English `small.en` model into your user cache and verifies the [Piper US English Lessac voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) (about 63 MB) under `models\piper`. You don't need to activate the virtual environment manually. Windows speech takes over if Piper is unavailable.
 
 Wait for **Dependencies ready. Open Start Studio.cmd.** If setup reports an error, see [Troubleshooting](#troubleshooting). The Ollama model is a separate download.
 
@@ -113,7 +113,7 @@ Studio starts the Cline worker, loads Whisper and checks Ollama at `127.0.0.1:11
 3. Review the requested file path. Choose **Approve once** if it matches your request. The answer should appear in the chat and play aloud if **Read replies** is enabled.
 4. With the message box empty, press **Space** and ask a follow-up question in English. Pause briefly to finish recording. If Windows blocks recording, enable microphone access for desktop apps in Windows Settings.
 
-**Act** can edit files and run commands with your Windows permissions. The chosen workspace does not restrict access to other directories. All tools start with manual approval. Review each request before enabling [automatic approvals](docs/studio.md#tool-approvals).
+**Act** can edit files and run commands. The first task copies the selected folder to a [private sandbox](docs/studio.md#private-sandboxes). Use **New session** for a fresh copy. All tools start with manual approval. Review each request before enabling [automatic approvals](docs/studio.md#tool-approvals).
 
 ## Voice controls
 
@@ -123,10 +123,25 @@ Studio starts the Cline worker, loads Whisper and checks Ollama at `127.0.0.1:11
 | Send a typed message | **Enter** sends. **Shift+Enter** adds a line. |
 | Switch agents | Click an orbiting shape. Hover to see its status. |
 | Create another agent | Click **+ Agent**, select its shape and choose a working folder. |
+| Choose tools and approvals | Select an agent and open **Tools and approvals** to change global, agent and chat settings. [See the panel](docs/studio.md#agent-tools). |
+| Inspect an action | Click the triangle beside a command, edit or other tool action in the chat. [See an example](docs/studio.md#inspecting-actions). |
+| Limit local commands | Enable **Sandbox commands** and leave **Global commands** disabled. [Web lookups are separate](docs/studio.md#sandbox-and-global-commands). |
+| Read documents | Ask about a PDF, DOCX, PPTX, XLSX, CSV or TSV in the working copy. [See examples and limits](docs/studio.md#reading-documents). |
+| Review an agent's files | Click **Open sandbox** after starting its first task. |
+| Apply changes | Click **Merge...** while the agent is idle, check the files you want and choose **Merge selected**. |
+| Manage persistent memory | Click **Memory** by the Studio logo to search, pin, edit or delete notes and set the recall budget. |
+| End a task | Use **Manage** and select **End task and remove sandbox**. The chat stays in history. |
+| Reduce context usage | Watch the token meter and click **Compress** while the agent is idle. Your visible chat stays intact. |
 | Interrupt a spoken report | Start recording and speak. Typing or switching agents leaves the report playing. |
 | Disable speech for one agent | Select it and clear **Read replies**. **Stop audio** clears playback for all agents. |
 
 Two light trails indicate thinking. An amber ring means an agent needs approval. See the [Studio guide](docs/studio.md) for parallel tasks, approvals, search and chat history.
+
+## Shared memory
+
+Say or type **Remember globally that I prefer short spoken answers** to save a preference for all agents. **Remember that this project uses Python 3.11** shares a note with agents working from the same original folder. For a private note, say **Remember for this agent that I prefer detailed reviews**. To save a completed report, ask **Summarize this folder and save it in project memory**.
+
+Open **Memory** to manage notes. Studio stores them locally and retrieves relevant notes before each task. Deleting a chat also deletes its learned notes. Deleting an agent clears its private notes before the number is reused. Global notes have a 64 KiB storage budget and compress automatically. See [memory settings and retention](docs/studio.md#persistent-memory).
 
 ## Troubleshooting
 
@@ -137,7 +152,7 @@ Two light trails indicate thinking. An amber ring means an agent needs approval.
 | The model list is empty | Run `ollama list`. If the service is unavailable, open Ollama and check `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Reopen Studio after downloading a model. |
 | The agent replies but cannot use tools | Choose a tool-capable model. Start a **New session** to change the model or folder for an existing conversation. |
 | Voice input fails | Check the default recording device and desktop microphone permission. Run `.\Setup.cmd` as the same Windows user who launches Studio to cache Whisper. |
-| There is no spoken output | Enable **Read replies** for the selected agent, verify `ffplay -version` and check the Windows output device. Offline playback uses an installed Windows SAPI voice. |
+| There is no spoken output | Enable **Read replies** for the selected agent, verify `ffplay -version` and check the Windows output device. Run `.\.venv\Scripts\python.exe scripts\install_voice.py` to retry the Piper model download. Short cues and fallback playback use a Windows SAPI voice. |
 | The shortcut closes immediately | Launch `& ".\Start Studio.cmd"` in PowerShell to see any startup errors. |
 
 ## Development

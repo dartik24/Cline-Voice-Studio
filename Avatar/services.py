@@ -71,7 +71,11 @@ class Speech(QObject):
         self.player = player
         player.finished.connect(lambda code, _: self.done(player, code == 0))
         player.errorOccurred.connect(lambda _: self.done(player, False))
-        player.start(str(ROOT.parent / ".venv/Scripts/python.exe"),
+        # Older split installations can use a dedicated Piper environment.
+        python = ROOT.parent / ".venv-piper/Scripts/python.exe"
+        if not python.is_file() or local:
+            python = ROOT.parent / ".venv/Scripts/python.exe"
+        player.start(str(python),
                      ["-B", str(ROOT / "voice_server.py"), "--cue" if local else "--speak"])
         player.write(json.dumps(text).encode() + b"\n")
         self.started.emit()

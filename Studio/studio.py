@@ -1,6 +1,8 @@
 """Windows desktop client for independent local Cline SDK sessions."""
 import html
 import json
+import os
+import sqlite3
 from pathlib import Path
 import sys
 import threading
@@ -11,13 +13,17 @@ from PyQt5.QtCore import Qt, QEvent, QLockFile, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
                              QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QMenu, QMessageBox, QPlainTextEdit, QPushButton, QTextBrowser,
+                             QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTextBrowser,
                              QVBoxLayout, QWidget)
 
 from engine import APP, DATA, DEFAULT_MODEL, Runtime, Session, Roster, history, write_json
-from permissions import Permissions, TOOLS, allowed, load_defaults
+from permissions import AgentTools, TOOLS, allowed, load_defaults, tool_enabled
 from startup import TITLE, Ollama, focus_window
 from identity import set_taskbar_identity, shell_icon
+from workspaces import MergeReview, discard, forget_copy
+from memory import Memory, command, project_save_requested, project_summary
+from memory_dialog import MemoryDialog
+from actions import COMPLETED, describe
 
 # Reuse the working audio stack without starting the VS Code client.
 sys.path.insert(0, str(APP.parent/"Avatar"))
@@ -25,6 +31,8 @@ from spoken import speech_text
 from conversation import capture, load_whisper
 from orbit import Orbit, accent
 from services import Speech
+
+VOICE_STATUS = "Local Whisper   /   Piper speech with Windows fallback"
 
 
 class VoiceLine(NamedTuple):
@@ -37,15 +45,18 @@ class VoiceLine(NamedTuple):
 
 # Short fixed phrases keep private filenames, commands and tool output out of speech.
 APPROVALS = {
+    "read_pdf": "read a PDF", "read_document": "read a document", "read_spreadsheet": "read a spreadsheet",
     "read_files": "read files", "search_codebase": "search the code",
     "editor": "edit files", "apply_patch": "apply a patch",
-    "run_commands": "run a command", "fetch_web_content": "open a web page",
+    "run_commands": "run a global command", "fetch_web_content": "open a web page",
+    "sandbox_command": "run a sandbox command",
     "web_search": "search the web",
 }
 ACTIVITIES = {
+    "read_pdf": "inspection", "read_document": "inspection", "read_spreadsheet": "inspection",
     "read_files": "inspection", "search_codebase": "inspection",
     "editor": "editing", "apply_patch": "editing",
-    "run_commands": "command", "fetch_web_content": "web", "web_search": "web",
+    "run_commands": "command", "sandbox_command": "command", "fetch_web_content": "web", "web_search": "web",
 }
 UPDATES = {
     "inspection": ("checked the files", "file check failed"),
@@ -103,6 +114,11 @@ class Studio(QWidget):
         self.setStyleSheet((APP/"studio.qss").read_text(encoding="utf-8"))
         self.history_dir = data/"history"
         self.history_dir.mkdir(parents=True, exist_ok=True)
+        self.memory = Memory(data)
+        self.memory_timer = QTimer(self)
+        self.memory_timer.setInterval(60*60*1000)
+        self.memory_timer.timeout.connect(self.maintain_memory)
+        self.memory_timer.start()
         self.runtime = runtime(data, self)
         self.runtime.event.connect(self.receive)
         self.speech = speaker(self)
@@ -114,8 +130,10 @@ class Studio(QWidget):
         self.transcribing = False
         self.settings_path = data/"auto-approve.json"
         self.defaults = load_defaults(self.settings_path)
+        self.catalog = None
         self.sessions = []
         self.deleting = None
+        self.file_job = None
         self.delete_timer = QTimer(self)
         self.delete_timer.setSingleShot(True)
         self.delete_timer.timeout.connect(lambda: self.delete_failed("Cline did not respond in time."))
@@ -127,6 +145,7 @@ class Studio(QWidget):
         self.decoding.connect(self.begin_decode)
         self.detected.connect(self.interrupt_speech)
         self.load_history()
+        self.memory.reconcile(data, self.roster.numbers)
         self.select(0)
         if self.roster.legacy:
             self.save_roster()
@@ -167,6 +186,8 @@ class Studio(QWidget):
         logo.setPixmap(self.windowIcon().pixmap(32, 32))
         brand.addWidget(logo)
         brand.addWidget(label("Voice Studio", "brand"), 1)
+        self.memory_button = button("Memory", self.show_memory)
+        brand.addWidget(self.memory_button)
         side.addLayout(brand)
         side.addWidget(label("CLINE   /   LOCAL SDK", "eyebrow"))
         self.orb = Orbit()
@@ -213,15 +234,16 @@ class Studio(QWidget):
         self.mode.addItems(["Act", "Plan"])
         self.mode.currentTextChanged.connect(self.change_mode)
         self.mode.setToolTip("Plan limits this agent to read and search tools.")
-        self.approvals = button("Auto-approve", self.configure_approvals)
-        top.addWidget(self.approvals)
+        self.tools_button = button("Tools", self.configure_tools)
+        top.addWidget(self.tools_button)
         top.addWidget(self.mode)
         self.cancel_button = button("Cancel task", self.cancel, "danger")
-        top.addWidget(self.cancel_button)
         main.addLayout(top)
         row = QHBoxLayout()
         self.workspace = button("", self.choose_folder, "folder")
         row.addWidget(self.workspace, 1)
+        self.sandbox_button = button("Open sandbox", self.open_sandbox)
+        row.addWidget(self.sandbox_button)
         row.addWidget(label("Ollama", "soft"))
         self.model = QComboBox()
         self.model.setEditable(True)
@@ -230,6 +252,22 @@ class Studio(QWidget):
         self.model.editTextChanged.connect(lambda v: setattr(self.active, "model", v.strip()))
         row.addWidget(self.model)
         main.addLayout(row)
+        meter = QHBoxLayout()
+        meter.addWidget(label("CONTEXT", "eyebrow"))
+        self.context_bar = QProgressBar()
+        self.context_bar.setAccessibleName("Context window used")
+        self.context_bar.setFixedHeight(8)
+        self.context_bar.setTextVisible(False)
+        meter.addWidget(self.context_bar, 1)
+        self.context_label = label("", "soft")
+        meter.addWidget(self.context_label)
+        self.compress_button = button("Compress", self.compress, "compact")
+        self.compress_button.setToolTip("Summarize the model's working context while keeping the full chat")
+        meter.addWidget(self.compress_button)
+        self.merge_button = button("Merge...", self.review_changes, "compact")
+        self.merge_button.setToolTip("Review sandbox changes and merge selected files into the original folder")
+        meter.addWidget(self.merge_button)
+        main.addLayout(meter)
         self.welcome = QFrame(objectName="welcome")
         intro = QVBoxLayout(self.welcome)
         intro.setContentsMargins(22, 16, 22, 16)
@@ -253,6 +291,7 @@ class Studio(QWidget):
         main.addWidget(self.welcome, 1)
         self.log = QTextBrowser()
         self.log.setOpenLinks(False)
+        self.log.anchorClicked.connect(self.toggle_action)
         self.log.setPlaceholderText("Type a task or press Space to talk to this agent.")
         self.log.setFrameShape(QFrame.NoFrame)
         main.addWidget(self.log, 1)
@@ -291,10 +330,11 @@ class Studio(QWidget):
         self.mute.setToolTip("Stop playback and clear the queue for all agents")
         toolbar.addWidget(self.mute)
         toolbar.addStretch()
+        toolbar.addWidget(self.cancel_button)
         self.send_button = button("Send", self.submit, "accent")
         toolbar.addWidget(self.send_button)
         main.addLayout(toolbar)
-        self.footer = label("Local Whisper   /   Google speech with Windows fallback", "soft")
+        self.footer = label(VOICE_STATUS, "soft")
         self.footer.setWordWrap(True)
         main.addWidget(self.footer)
 
@@ -316,7 +356,7 @@ class Studio(QWidget):
         self.model.setEditText(self.active.model)
         self.model.blockSignals(False)
         if message or self.footer.text() == "Connecting to local Ollama...":
-            self.footer.setText(message or "Local Whisper   /   Google speech with Windows fallback")
+            self.footer.setText(message or VOICE_STATUS)
         self.render()
 
     def hover(self, index):
@@ -356,48 +396,117 @@ class Studio(QWidget):
         self.show_permissions()
 
     def show_permissions(self):
-        tools = allowed(self.active, self.defaults)
-        count = len(tools)
-        self.approvals.setText(f"Auto-approve ({count})" if count else "Auto-approve")
-        self.approvals.setToolTip(", ".join(TOOLS[t] for t in TOOLS if t in tools)
-                                  or "Review every tool request")
+        settings = self.roster.tools.get(self.active.agent,{})
+        tools = allowed(self.active, self.defaults, settings)
+        self.tools_button.setEnabled(bool(self.catalog) and not self.deleting)
+        if self.catalog:
+            tools.intersection_update(self.catalog)
+            enabled = sum(tool_enabled(name,settings) for name in self.catalog)
+            self.tools_button.setText(f"Tools and approvals   {enabled}/{len(self.catalog)}")
+            automatic = ", ".join(TOOLS[t] for t in TOOLS if t in tools) or "None"
+            self.tools_button.setToolTip(f"{self.active.name} / Auto-approved tools\n{automatic}")
+        else:
+            self.tools_button.setToolTip("Waiting for the local Cline SDK tool list")
 
-    def configure_approvals(self):
+    def configure_tools(self):
         s = self.active
-        dialog = Permissions(self, s, self.defaults)
-        if dialog.exec_():
-            self.set_approvals(s, *dialog.choices())
+        dialog = AgentTools(self,s,self.catalog,self.roster.tools.get(s.agent,{}),self.defaults)
+        if dialog.exec_() and s in self.sessions:
+            self.set_tools(s,*dialog.choices())
         dialog.deleteLater()
 
-    def set_approvals(self, s, overrides, defaults):
-        if defaults != self.defaults:
+    def disabled_tools(self,s):
+        return sorted(k for k,v in self.roster.tools.get(s.agent,{}).items() if v == "off")
+
+    def update_running_tools(self,s):
+        if s.busy and not s.stopping:
+            self.dispatch(s,"tools",disabled=self.disabled_tools(s),
+                          allowShell=tool_enabled("run_commands",self.roster.tools.get(s.agent,{})))
+            for token in list(s.requests):
+                self.maybe_approve(s,token)
+
+    def set_tools(self, s, settings=None, overrides=None, defaults=None):
+        previous = self.roster.tools.get(s.agent,{})
+        if settings is None:
+            settings = previous
+        self.roster.tools[s.agent] = settings
+        if settings != previous and not self.save_roster():
+            self.roster.tools[s.agent] = previous
+            return
+        if defaults is not None and defaults != self.defaults:
             try:
                 write_json(self.settings_path, sorted(defaults))
             except OSError as exc:
-                self.footer.setText(f"Could not save auto-approval settings. {exc}")
+                self.roster.tools[s.agent] = previous
+                if settings == previous or self.save_roster():
+                    self.footer.setText(f"Could not save global approvals. {exc}")
                 return
             self.defaults = defaults
+        if overrides is None:
+            overrides = {k:v for k,v in s.auto_approve.items() if previous.get(k)==settings.get(k)}
         s.auto_approve = overrides
-        for token in list(s.requests):
-            self.maybe_approve(s, token)
+        # Resolve pending requests only after all three layers have been applied.
+        self.update_running_tools(s)
+        self.render()
+
+    def maintain_memory(self):
+        try:
+            self.memory.maintain()
+        except sqlite3.Error as exc:
+            self.footer.setText(f"Could not compress memory. {exc}")
+
+    def show_memory(self, query=""):
+        dialog = MemoryDialog(self, query)
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def memory_command(self, s, action):
+        op, scope, text = action
+        if op != "remember":
+            # A forget request must be confirmed on the matching note.
+            self.entry.clear()
+            self.show_memory(text.rstrip(".?!"))
+            return
+        if not self.memory.setting("enabled"):
+            self.footer.setText("Memory is disabled. Enable it in Memory to save notes.")
+            return
+        if scope == "Project" and not s.folder and not self.choose_folder():
+            return
+        try:
+            self.memory.put(s, scope, text)
+        except (ValueError, sqlite3.Error) as exc:
+            self.footer.setText(str(exc))
+            return
+        self.entry.clear()
+        feedback = f"Saved to {scope.lower()} memory."
+        self.footer.setText(feedback)
+        if s.agent not in self.roster.muted:
+            self.audio.append(VoiceLine(s.agent,s.id,feedback))
+            self.play_next()
         self.render()
 
     def maybe_approve(self, s, token):
         req = s.requests.get(token)
-        if s.busy and not s.stopping and req and req["tool"] in allowed(s, self.defaults):
+        if not s.busy or s.stopping or not req:
+            return
+        settings = self.roster.tools.get(s.agent,{})
+        tool = req["tool"]
+        if not tool_enabled(tool,settings):
+            self.respond(s,token,False)
+        elif tool in allowed(s, self.defaults, settings):
             self.respond(s, token, True, automatic=True)
 
     def select(self, index):
         if self.recording:
             return
-        self.footer.setText("Local Whisper   /   Google speech with Windows fallback")
+        self.footer.setText(VOICE_STATUS)
         self.active.draft = self.entry.toPlainText()
         self.index = index
         self.hover_index = -1
         s = self.active
         s.unread = False
         self.recent.setCurrentItem(self.items.get(s.id))
-        self.read_aloud.setToolTip(f"{s.name} only. Local Windows cues. Google replies with Windows fallback.")
+        self.read_aloud.setToolTip(f"{s.name} only. Local Piper replies and Windows voice cues.")
         self.read_aloud.setAccessibleName(f"Read replies for {s.name}")
         self.read_aloud.blockSignals(True)
         self.read_aloud.setChecked(s.agent not in self.roster.muted)
@@ -408,9 +517,7 @@ class Studio(QWidget):
         self.entry.moveCursor(self.entry.textCursor().End)
         self.model.setEditText(s.model)
         self.mode.setCurrentText(s.mode.title())
-        self.log.clear()
-        for role, text in s.messages:
-            self.draw(role, text)
+        self.redraw_log()
         self.render()
         self.entry.setFocus()
 
@@ -428,12 +535,20 @@ class Studio(QWidget):
         self.welcome.setVisible(not s.messages)
         self.log.setVisible(bool(s.messages))
         self.new_button.setEnabled(not s.busy and not listening)
-        self.workspace.setText("Folder   /   " + (Path(s.folder).name or s.folder if s.folder else "Choose workspace"))
-        self.workspace.setToolTip(s.folder or "Select a working directory")
+        folder_name = (Path(s.folder).name or s.folder) if s.folder else "Choose workspace"
+        self.workspace.setText("Folder   /   " + self.workspace.fontMetrics().elidedText(folder_name, Qt.ElideMiddle, 118))
+        self.workspace.setToolTip(f"Source folder for this chat's private copy\n{s.folder}" if s.folder
+                                  else "Choose a folder to copy for this chat")
+        self.sandbox_button.setEnabled(s.sandboxed)
+        self.merge_button.setEnabled(s.sandboxed and not (s.busy or listening or self.file_job))
+        self.sandbox_button.setToolTip(str(self.sandbox_path(s)) if s.sandboxed
+                                       else "Studio creates a private copy when you send the first task.")
+        self.show_context(s, listening)
         for w in (self.model, self.workspace):
-            w.setEnabled(not s.busy and not listening and not s.ready)
+            w.setEnabled(not s.busy and not listening and not s.ready and not s.sandboxed)
         self.mode.setEnabled(not s.busy and not listening)
         self.cancel_button.setVisible(s.busy)
+        self.cancel_button.setText("Cancel compression" if s.manual_compression else "Cancel task")
         self.cancel_button.setEnabled(not s.stopping)
         self.talk_button.setText("Cancel recording" if listening else "Talk   [Space]")
         self.talk_button.setEnabled(not s.stopping)
@@ -454,19 +569,55 @@ class Studio(QWidget):
                 self.review_title.setText(f"{s.name}   /   Review {title}")
                 self.preview.setPlainText(json.dumps(req["input"], ensure_ascii=False, indent=2))
 
-    def draw(self, role, text):
+    def toggle_action(self, url):
+        tag,sid,index = (url.toString().split(":")+["",""])[:3]
+        s = self.active
+        if tag!="action" or sid!=s.id or not index.isdecimal() or int(index) not in s.action_details:
+            return
+        s.expanded_actions.symmetric_difference_update({int(index)})
+        self.redraw_log(keep_position=True)
+
+    def redraw_log(self,keep_position=False):
+        bar = self.log.verticalScrollBar()
+        position = bar.value()
+        self.log.setUpdatesEnabled(False)
+        try:
+            self.log.clear()
+            for index,(role,text) in enumerate(self.active.messages):
+                self.draw(role,text,index)
+            bar.setValue(position if keep_position else bar.maximum())
+        finally:
+            self.log.setUpdatesEnabled(True)
+
+    def draw(self, role, text, index):
+        s = self.active
+        if index in s.action_details:
+            expanded = index in s.expanded_actions
+            arrow = "&#9662;" if expanded else "&#9656;"
+            tint = "#ffabb0" if "failed" in text.lower() or "Rejected" in text else "#82dce8"
+            body = (f'<a href="action:{s.id}:{index}" style="color:{tint};text-decoration:none">'
+                    f'{arrow} &nbsp;{html.escape(text)}</a> &nbsp; <span style="color:#9db0cb">{s.name}</span>')
+            if expanded:
+                detail = html.escape(s.action_details[index]).replace("\n","<br>")
+                body += (f'<p style="margin-left:18px;white-space:pre-wrap;font-family:Consolas;'
+                         f'color:#c1d3e9">{detail}</p>')
+            self.log.append(body)
+            return
         color = {"You":"#aabedb", "Cline":accent(self.active.agent-1).name()}.get(role, "#ffcb88")
         owner = self.active.name + (" (Legacy)" if self.active.legacy else "")
         author = owner if role == "Cline" else f"{role}   /   {owner}"
         body = html.escape(text).replace("\n", "<br>")
         self.log.append(f'<p style="margin-top:12px;color:{color}"><b>{html.escape(author)}</b></p>'
                         f'<p style="margin-bottom:10px;white-space:pre-wrap">{body}</p>')
-        self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
 
     def add(self, s, role, text):
         s.messages.append([role, text])
         if s is self.active:
-            self.draw(role, text)
+            bar = self.log.verticalScrollBar()
+            follow = bar.value() >= bar.maximum()-4 or role=="You"
+            self.draw(role, text,len(s.messages)-1)
+            if follow:
+                bar.setValue(bar.maximum())
         else:
             s.unread = True
 
@@ -494,8 +645,10 @@ class Studio(QWidget):
         self.roster.numbers = {s.agent for s in self.sessions}
         try:
             self.roster.save()
+            return True
         except OSError as exc:
             self.footer.setText(f"Could not save the agent list. {exc}")
+            return False
 
     def history_item(self, s):
         item = self.items.get(s.id)
@@ -511,7 +664,8 @@ class Studio(QWidget):
         owner = s.name + (" (Legacy)" if s.legacy else "")
         item.setText(f"{owner}   /   {s.title}")
         info = "\nOriginal agent unknown. Assigned a shape for this chat." if s.legacy else ""
-        item.setToolTip(f"{owner}\n{s.title}\n{s.folder}{info}")
+        copy = f"\n{self.sandbox_path(s)}" if s.sandboxed else ""
+        item.setToolTip(f"{owner}\n{s.title}\n{s.folder}{copy}{info}")
         self.recent.insertItem(0, item)
         if self.sessions and s is self.active:
             self.recent.setCurrentItem(item)
@@ -527,7 +681,14 @@ class Studio(QWidget):
         self.select(self.index)
 
     def new(self):
-        self.replace(Session(self.active.folder, self.active.model, self.active.agent))
+        s = self.active
+        if s.busy or self.file_job or self.recording:
+            return
+        if self.sandbox_path(s).is_dir():
+            if self.confirm_discard("Start a new session and end this task?"):
+                self.sandbox_operation(s, "finish", start_new=True)
+        else:
+            self.replace(Session(s.folder, s.model, s.agent))
 
     def restore(self, item):
         if self.recording:
@@ -559,6 +720,9 @@ class Studio(QWidget):
             return
         s = self.sessions[index]
         menu = QMenu(self)
+        finish = menu.addAction("End task and remove sandbox...")
+        finish.setEnabled(s.sandboxed and not s.busy)
+        menu.addSeparator()
         chat = menu.addAction("Delete current chat...")
         chat.setEnabled(s.id in self.items and not s.busy)
         agent = menu.addAction(f"Delete {s.name}...")
@@ -566,6 +730,8 @@ class Studio(QWidget):
         choice = menu.exec_(pos)
         if choice is agent:
             self.delete_agent(index)
+        elif choice is finish and self.confirm_discard(f"End the current task for {s.name}?"):
+            self.sandbox_operation(s, "finish")
         elif choice is chat and s.id in self.items:
             self.delete_chat(self.items[s.id])
         menu.deleteLater()
@@ -587,7 +753,9 @@ class Studio(QWidget):
         if any(s.id == sid and s.busy for s in self.sessions):
             self.footer.setText("Finish or cancel the running task before deleting its chat.")
             return
-        question = f"Delete this conversation and its saved Cline context?\n\n{item.text()}\n\nThis cannot be undone."
+        question = (f"Delete this conversation and its saved Cline context?\n\n{item.text()}\n\n"
+                    "This deletes the sandbox, unmerged work and anything learned from this chat. "
+                    "Merged files stay in the original folder.")
         if QMessageBox.question(self, "Delete conversation?", question,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             self.begin_delete([sid])
@@ -601,7 +769,8 @@ class Studio(QWidget):
             return
         ids = [sid for sid, item in self.items.items() if item.data(Qt.UserRole+1) == s.agent]
         question = (f"Delete {s.name}, its draft and all {len(ids)} saved conversations, "
-                    "including their Cline context?\n\nThis cannot be undone. Workspace files are kept.")
+                    "including their Cline context?\n\nAll of this agent's private and learned notes, sandboxes and unmerged work "
+                    "will be deleted. Merged files stay in the original folders.")
         if len(self.sessions) == 1:
             question += "\nA new empty agent will take its place."
         if QMessageBox.question(self, f"Delete {s.name}?", question,
@@ -624,6 +793,11 @@ class Studio(QWidget):
                 self.delete_failed(str(exc))
             return
         if agent is not None:
+            try:
+                self.memory.delete_agent(agent.agent)
+            except sqlite3.Error as exc:
+                self.delete_failed(f"Could not clear agent memory. {exc}")
+                return
             self.remove_agent(agent)
         self.deleting = None
         self.setEnabled(True)
@@ -650,8 +824,10 @@ class Studio(QWidget):
             self.delete_failed(msg["text"])
             return
         try:
+            discard(self.history_dir.parent, sid)
+            self.memory.delete_chat(sid)
             (self.history_dir/(sid+".json")).unlink(missing_ok=True)
-        except OSError as exc:
+        except (OSError, sqlite3.Error) as exc:
             self.delete_failed(f"Cline context removed but the transcript remains. {exc}")
             return
         ids, agent = self.deleting
@@ -678,6 +854,7 @@ class Studio(QWidget):
         selected = self.active
         self.sessions.remove(agent)
         self.roster.muted.discard(agent.agent)
+        self.roster.tools.pop(agent.agent,None)
         if not self.sessions:
             self.sessions.append(Session(str(APP.parent/"task"), agent=self.next_number()))
         self.orb.reset_satellites()
@@ -688,6 +865,115 @@ class Studio(QWidget):
         else:
             self.index = self.sessions.index(selected)
         self.select(self.index)
+
+    def show_context(self, s, listening):
+        self.compress_button.setEnabled(s.ready and not (s.busy or listening or self.deleting))
+        percent = min(100, round(100*s.used/s.limit)) if s.used and s.limit else 0
+        self.context_bar.setValue(percent)
+        level = "high" if percent >= 85 else "medium" if percent >= 65 else "low"
+        if self.context_bar.property("level") != level:
+            self.context_bar.setProperty("level", level)
+            self.context_bar.style().polish(self.context_bar)
+        reading = "Waiting for token count" if s.ready else "New session"
+        if s.used and s.limit:
+            reading = f"{'~' if s.estimated else ''}{s.used:,} / {s.limit:,}   {percent}%"
+        self.context_label.setText("Compressing context..." if s.compressing else reading)
+        tip = ("Estimated after compression" if s.estimated else "Last model request plus generated tokens")
+        for widget in (self.context_bar, self.context_label):
+            widget.setToolTip(f"{s.name}   /   {tip}. Full chat history is retained.")
+
+    def compress(self):
+        s = self.active
+        if not self.compress_button.isEnabled():
+            return
+        s.turn += 1
+        s.busy = s.compressing = True
+        s.manual_compression = True
+        s.announced.clear()
+        self.render()
+        self.dispatch(s, "compact", resume=True, folder=s.folder, sandboxed=s.sandboxed,
+                      mode=s.mode, model=s.model)
+
+    def sandbox_path(self, s):
+        return self.history_dir.parent/"sandboxes"/s.id
+
+    def confirm_discard(self, action):
+        question = (action + "\n\nThis removes the sandbox and all unmerged changes. "
+                    "Chat history and files already merged into the original folder are kept. "
+                    "Choose No to go back and review changes.")
+        return QMessageBox.question(self, "Discard unmerged work?", question, QMessageBox.Yes | QMessageBox.No,
+                                    QMessageBox.No) == QMessageBox.Yes
+
+    def review_changes(self):
+        if self.merge_button.isEnabled():
+            self.sandbox_operation(self.active, "review")
+
+    def sandbox_operation(self, s, op, start_new=False, **fields):
+        if self.file_job or self.deleting or s.busy:
+            return
+        self.file_job = (s, start_new)
+        self.setEnabled(False)
+        self.footer.setText({"review":"Checking the sandbox against the original folder...",
+                             "merge":"Merging selected files...", "finish":"Ending task..."}[op])
+        try:
+            self.runtime.send(dict(op=op, id=s.id, folder=s.folder, **fields))
+        except OSError as exc:
+            self.sandbox_result(dict(id=s.id, type="sandbox_error", text=str(exc)))
+
+    def sandbox_result(self, msg):
+        if not self.file_job or self.file_job[0].id != msg["id"]:
+            return
+        s, start_new = self.file_job
+        self.file_job = None
+        self.setEnabled(True)
+        self.render()
+        if msg["type"] == "reviewed":
+            if not msg["files"]:
+                self.footer.setText("No sandbox changes to merge.")
+                return
+            dialog = MergeReview(self, s, msg)
+            if dialog.exec_():
+                self.sandbox_operation(s, "merge", paths=dialog.selected(), token=msg["token"])
+            else:
+                self.footer.setText("Merge cancelled. The original folder is unchanged.")
+            dialog.deleteLater()
+        elif msg["type"] == "merged":
+            s.learn_reply = None
+            try:
+                self.memory.merged(s.id, msg.get("revisions", {}))
+            except sqlite3.Error as exc:
+                self.footer.setText(f"Files merged but memory could not be updated. {exc}")
+                return
+            text = f"Merged {msg['count']} file(s) into {s.folder}. {msg['remaining']} remaining."
+            self.add(s, "Studio", text)
+            self.save(s)
+            self.footer.setText(text)
+        elif msg["type"] == "released":
+            s.learn_reply = None
+            try:
+                self.memory.discard(s.id)
+                discard(self.history_dir.parent, s.id)
+            except (OSError, sqlite3.Error) as exc:
+                self.footer.setText(f"Could not remove sandbox. {exc}")
+                return
+            s.sandboxed = False
+            self.add(s, "Studio", "Task ended. The next message starts from a fresh copy of the original folder.")
+            self.save(s)
+            if start_new:
+                self.replace(Session(s.folder, s.model, s.agent))
+            self.render()
+            self.footer.setText("Task ended. Sandbox removed.")
+        else:
+            self.footer.setText(msg["text"])
+
+    def open_sandbox(self):
+        path = self.sandbox_path(self.active)
+        try:
+            if not path.is_dir() or path.resolve() != path.absolute():
+                raise OSError
+            os.startfile(str(path), "explore")
+        except OSError:
+            self.footer.setText("Could not open this sandbox. Check the folder in Studio's data directory.")
 
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Choose workspace", self.active.folder or str(APP.parent))
@@ -709,21 +995,15 @@ class Studio(QWidget):
         if not prompt:
             return
         s = self.active
+        action = command(prompt)
+        if action:
+            self.memory_command(s, action)
+            return
         if not s.folder and not self.choose_folder():
             return
-        if not Path(s.folder).is_dir() or not s.model:
+        if (not s.sandboxed and not Path(s.folder).is_dir()) or not s.model:
             self.footer.setText("Select an existing folder and enter a local Ollama model name.")
             return
-        for other in self.sessions:
-            if s.busy or not other.busy or other.mode != "act" or s.mode != "act":
-                continue
-            a, b = Path(s.folder).resolve(), Path(other.folder).resolve()
-            if a == b or a in b.parents or b in a.parents:
-                if QMessageBox.question(self, "Shared files",
-                        "Both agents could edit the same files. Continue in this folder?",
-                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                    return
-                break
         self.entry.clear()
         if s.busy:
             s.redirect = prompt
@@ -733,17 +1013,35 @@ class Studio(QWidget):
 
     def run(self, s, prompt):
         s.busy = True
+        s.learn_reply = None
         s.turn += 1
         s.announced.clear()
         self.add(s, "You", prompt)
         self.save(s)
         self.render()
-        self.dispatch(s, "run", resume=s.ready, folder=s.folder, prompt=prompt,
+        try:
+            notes = self.memory.recall(s, prompt)
+            learn = (self.memory.setting("enabled") and self.memory.setting("automatic")
+                     and not project_save_requested(prompt))
+            pending = self.memory.pending(s.id)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            notes, learn, pending = "", False, False
+            self.footer.setText(f"Continuing without memory. {exc}")
+        self.dispatch(s, "run", resume=s.ready, folder=s.folder, prompt=prompt, sandboxed=s.sandboxed,
+                      memory=notes, learn=learn, pending=pending, disabled=self.disabled_tools(s),
+                      allowShell=tool_enabled("run_commands",self.roster.tools.get(s.agent,{})),
                       mode=s.mode, model=s.model)
 
     def cancel(self):
         s = self.active
         if s.busy and not s.stopping:
+            if not s.redirect and not s.manual_compression:
+                if not self.confirm_discard(f"Cancel {s.name}'s task?"):
+                    return
+                if not s.busy:
+                    self.sandbox_operation(s, "finish")
+                    return
+                s.discard_on_stop = True
             s.stopping = True
             self.clear_cues(s)
             self.render()
@@ -763,7 +1061,12 @@ class Studio(QWidget):
             s.running_tools += 1
         self.clear_cues(s, approvals_only=True)
         action = "Auto-approved" if automatic else ("Approved" if approve else "Rejected")
-        self.add(s, "Studio", f"{action} {req['tool']}")
+        tool = req["tool"]
+        index = len(s.messages)
+        s.action_details[index] = describe(tool,req.get("input",{}))
+        if approve:
+            s.pending_actions[token] = (index,tool,action)
+        self.add(s,"Studio",f"{TOOLS.get(tool,tool)}   /   {action}")
         self.dispatch(s, "answer", token=token, approve=approve)
 
     def detach(self):
@@ -771,12 +1074,46 @@ class Studio(QWidget):
         if s.busy and s.command and not s.stopping:
             self.dispatch(s, "proceed", token=s.command)
 
+    def save_requested_summary(self, s, reply):
+        try:
+            if not self.memory.setting("enabled"):
+                raise ValueError("Memory is disabled.")
+            self.memory.put(s,"Project",project_summary(reply))
+            message = "Saved to project memory."
+        except (sqlite3.Error,ValueError,OSError) as exc:
+            message = f"Could not save to project memory. {exc}"
+        self.add(s,"Studio",message)
+        if s is self.active:
+            self.footer.setText(message)
+
+    def learn_from_turn(self, s, revisions):
+        reply, s.learn_reply = s.learn_reply, None
+        prompt = next((text for role, text in reversed(s.messages) if role == "You"), "")
+        try:
+            saved = self.memory.learn(s, reply, revisions, prompt=prompt)
+            if saved and s is self.active:
+                scope = " and ".join(sorted({name.lower() for name,_ in saved}))
+                count = sum(pending for _,pending in saved)
+                status = f" ({count} pending merge)" if count else ""
+                self.footer.setText(f"Saved to {scope} memory{status}.")
+        except (sqlite3.Error,ValueError) as exc:
+            self.footer.setText(f"Could not save a memory. {exc}")
+
     def receive(self, msg):
         kind = msg["type"]
+        if kind == "online":
+            self.catalog = {name:info for name,info in msg["tools"].items() if name in TOOLS}
+            self.show_permissions()
+            return
+        if kind in ("reviewed", "merged", "released", "sandbox_error"):
+            self.sandbox_result(msg)
+            return
         if kind in ("deleted", "delete_error"):
             self.deleted(msg)
             return
         if kind == "offline":
+            if self.file_job:
+                self.sandbox_result(dict(id=self.file_job[0].id, type="sandbox_error", text="SDK disconnected."))
             if self.deleting:
                 self.delete_failed("SDK disconnected.")
             for s in self.sessions:
@@ -787,11 +1124,26 @@ class Studio(QWidget):
             self.footer.setText("SDK disconnected. Your next message will restart it.")
             return
         s = next((s for s in self.sessions if s.id == msg.get("id")), None)
+        if kind == "learn":
+            if s and s.turn == msg.get("turn") and s.learn_reply and not self.deleting:
+                self.learn_from_turn(s, msg["revisions"])
+            return
         if not s or msg.get("turn") != s.turn or not s.busy:
             return
         if kind == "ready":
             s.ready = True
+            s.sandboxed = bool(msg.get("sandbox"))
+            s.limit = msg.get("limit")
             self.save(s)
+        elif kind == "usage":
+            s.used, s.limit, s.estimated = msg["used"], msg["limit"], False
+        elif kind == "compression":
+            s.compressing = msg["phase"] == "started"
+            if s.compressing:
+                self.footer.setText(f"{s.name} is compressing context. Your full chat stays here.")
+                self.queue_cue(s, "progress", "compression", f"Agent {s.agent} is compressing context.")
+            else:
+                self.compression_result(s, msg, msg["phase"] == "completed")
         elif kind == "approval":
             s.requests[msg["token"]] = msg
             self.maybe_approve(s, msg["token"])
@@ -805,6 +1157,15 @@ class Studio(QWidget):
                 self.add(s, "Web results", links)
         elif kind == "activity":
             s.running_tools = max(0, s.running_tools-1)
+            pending = s.pending_actions.pop(msg.get("token"),None)
+            if pending:
+                index,tool,approval = pending
+                title = (TOOLS.get(tool,tool)+" failed" if msg.get("failed")
+                         else COMPLETED.get(tool,tool))
+                s.messages[index][1] = f"{title}   /   {approval}"
+                if s is self.active:
+                    bar = self.log.verticalScrollBar()
+                    self.redraw_log(keep_position=bar.value()<bar.maximum()-4)
             group = ACTIVITIES.get(msg.get("tool"))
             if group:
                 done, failed = UPDATES[group]
@@ -820,15 +1181,31 @@ class Studio(QWidget):
                 self.add(s, "Studio", "No foreground command could be detached.")
         elif kind == "notice":
             self.add(s, "Studio", msg["text"])
-        elif kind in ("final", "error", "cancelled"):
+        elif kind in ("final", "error", "cancelled", "compacted"):
+            # A cancellation can arrive after copying and before the SDK is ready.
+            if not s.sandboxed and self.sandbox_path(s).is_dir():
+                s.sandboxed = True
             redirect, s.redirect = s.redirect, None
+            if s.compressing and kind != "compacted":
+                self.footer.setText(f"{s.name} stopped compressing context.")
+            s.manual_compression = s.compressing = False
             s.busy = s.stopping = False
             s.command = None
             s.running_tools = 0
             s.requests.clear()
+            s.pending_actions.clear()
             self.clear_cues(s)
-            if kind == "final":
+            if kind == "compacted":
+                self.compression_result(s, msg, msg["changed"])
+            elif kind == "final":
                 self.add(s, "Cline", msg["text"])
+                prompt = next((value for role,value in reversed(s.messages) if role=="You"),"")
+                if not redirect and project_save_requested(prompt):
+                    self.save_requested_summary(s,msg["text"])
+                elif not redirect:
+                    s.learn_reply = msg["text"]
+                    if msg.get("learnNow"):
+                        self.learn_from_turn(s, {})
                 text = speech_text(msg["text"])
                 if text and not redirect and s.agent not in self.roster.muted:
                     self.audio.append(VoiceLine(s.agent, s.id, text))
@@ -838,7 +1215,18 @@ class Studio(QWidget):
             self.save(s)
             if redirect:
                 self.run(s, redirect)
+            elif s.discard_on_stop:
+                s.discard_on_stop = False
+                self.sandbox_operation(s, "finish")
         self.render()
+
+    def compression_result(self, s, msg, changed):
+        if changed and msg.get("used"):
+            s.used, s.limit, s.estimated = msg["used"], msg["limit"], True
+        text = ("Context compressed. Full chat retained." if changed
+                else "Context unchanged. No smaller summary was saved.")
+        self.add(s, "Studio", text)
+        self.footer.setText(f"{s.name}   /   {text}")
 
     def set_read_aloud(self, enabled):
         number = self.active.agent
@@ -915,7 +1303,7 @@ class Studio(QWidget):
         return super().eventFilter(target, event)
 
     def talk(self):
-        if self.deleting:
+        if self.deleting or self.file_job:
             return
         if self.cancel_recording:
             self.cancel_recording.set()
@@ -962,20 +1350,41 @@ class Studio(QWidget):
         self.render()
 
     def closeEvent(self, event):
-        if self.deleting:
+        if self.deleting or self.file_job:
             event.ignore()
             return
-        if any(s.busy for s in self.sessions):
-            if QMessageBox.question(self, "Stop running tasks?",
-                    "Closing Studio stops all agents. Close anyway?",
+        data = self.history_dir.parent
+        ids = set(self.items) | {s.id for s in self.sessions}
+        if any(s.busy for s in self.sessions) or any((data/"sandboxes"/sid).exists() for sid in ids):
+            if QMessageBox.question(self, "Close Studio and discard unmerged work?",
+                    "Closing stops all agents and deletes all chat sandboxes, including unmerged changes. "
+                    "Chat history and merged files are kept. Close anyway?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 event.ignore()
                 return
-        QApplication.instance().removeEventFilter(self)
         if self.cancel_recording:
             self.cancel_recording.set()
         self.stop_audio()
         self.runtime.shutdown()
+        self.memory_timer.stop()
+        failures = []
+        for sid in ids:
+            try:
+                if not ((data/"sandboxes"/sid).exists() or (data/"sandbox-state"/(sid+".json")).exists()
+                        or any(s.id == sid for s in self.sessions)):
+                    continue
+                if self.memory:
+                    self.memory.discard(sid)
+                discard(data, sid)
+                forget_copy(data, sid)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                failures.append(str(exc))
+        if self.memory:
+            self.memory.close()
+            self.memory = None
+        if failures:
+            QMessageBox.warning(self, "Cleanup incomplete", f"Studio could not finish cleanup. {failures[0]}")
+        QApplication.instance().removeEventFilter(self)
         super().closeEvent(event)
 
 

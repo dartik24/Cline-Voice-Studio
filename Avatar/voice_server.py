@@ -1,5 +1,8 @@
-import ctypes
+from functools import lru_cache
+from pathlib import Path
+import wave
 import json
+import msvcrt
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -9,24 +12,25 @@ import subprocess
 import threading
 
 import pythoncom
+import pywintypes
 import win32com.client
 import win32event
-from gtts import gTTS, gTTSError
-from requests.exceptions import RequestException
+import win32pipe
 
 import speech_meter
 from spoken import speech_text
 
-SPEECH_SPEED = 1.5
-LANGUAGE = "en"
+SPEECH_SPEED = 1.2
+MODEL = Path(__file__).resolve().parents[1] / "models/piper/en_US-lessac-medium.onnx"
 SPEECH_EVENT = r"Local\ModelPlayground-StopSpeech"
-cancelled = threading.Event()
 
 
-def network_available():
-    """Skip Google immediately when Windows reports no network connection."""
-    flags = ctypes.c_ulong()
-    return bool(ctypes.windll.wininet.InternetGetConnectedState(ctypes.byref(flags), 0))
+@lru_cache(maxsize=1)
+def piper_voice():
+    if not MODEL.is_file() or not MODEL.with_suffix(".onnx.json").is_file():
+        return None
+    from piper_tts import PiperVoice
+    return PiperVoice.load(MODEL, use_cuda=False)
 
 
 def windows_speech(text, filename, interrupted):
@@ -51,23 +55,22 @@ def windows_speech(text, filename, interrupted):
 
 
 def synthesize(text, folder, interrupted, local=False):
-    """Finish one complete rendition before playback, even if gTTS fails midway."""
+    """Render replies locally. Short cues bypass neural model startup."""
     if interrupted():
         return None
-    if not local and network_available():
-        mp3 = os.path.join(folder, "speech.mp3")
+    if not local:
+        audio = os.path.join(folder, "piper.wav")
         try:
-            tts = gTTS(text=text, lang=LANGUAGE, slow=False, lang_check=False, timeout=(1.5, 3))
-            with open(mp3, "wb") as audio:
-                for chunk in tts.stream():
-                    if interrupted():
-                        return None
-                    audio.write(chunk)
-            if os.path.getsize(mp3):
-                return mp3
-        except (gTTSError, RequestException, ConnectionError, TimeoutError):
-            # The machine may be on a LAN while Google is unreachable.
-            pass
+            voice = piper_voice()
+            if voice and not interrupted():
+                with wave.open(audio, "wb") as wav:
+                    voice.synthesize_wav(text, wav)
+                with wave.open(audio, "rb") as wav:
+                    if wav.getnframes():
+                        return audio
+        except Exception as exc:
+            # Native runtime errors vary by ONNX version. Never log the reply.
+            print(f"Piper unavailable ({type(exc).__name__}), using Windows speech.", file=sys.stderr)
     if interrupted():
         return None
     wav = os.path.join(folder, "speech.wav")
@@ -133,8 +136,8 @@ def play_reply(text, interrupted, local=False):
                 audio = pending.result()
                 if not audio or interrupted():
                     return "Speech interrupted."
-                # After a network failure use Windows for the rest of this reply.
-                local = local or audio.endswith(".wav")
+                # Stick to Windows for the rest of a reply after a fallback.
+                local = local or os.path.basename(audio) == "speech.wav"
                 slot = 1 - slot
                 following = next(parts, None)
                 pending = (renderer.submit(synthesize, following, slots[slot], interrupted, local=local)
@@ -153,7 +156,7 @@ def speak(text: str) -> str:
     return speak_now(speech_text(text))
 
 
-def speak_now(text: str, local=False) -> str:
+def speak_now(text: str, local=False, parent_pipe=None) -> str:
     if not text.strip():
         return "No text provided."
 
@@ -161,7 +164,18 @@ def speak_now(text: str, local=False) -> str:
     win32event.ResetEvent(stop)
 
     def interrupted():
-        return cancelled.is_set() or win32event.WaitForSingleObject(stop, 0) == win32event.WAIT_OBJECT_0
+        if win32event.WaitForSingleObject(stop, 0) == win32event.WAIT_OBJECT_0:
+            return True
+        if parent_pipe is not None:
+            # A blocking os.read on stdin can stall NumPy's native DLL import
+            # during Piper startup. Poll the Windows pipe without taking that lock.
+            try:
+                win32pipe.PeekNamedPipe(parent_pipe, 0)
+            except pywintypes.error as exc:
+                if exc.winerror in (109, 232, 233):  # Broken, closing or disconnected pipe.
+                    return True
+                raise
+        return False
 
     try:
         if interrupted():
@@ -172,17 +186,15 @@ def speak_now(text: str, local=False) -> str:
         stop.Close()
 
 
+def speak_from_app(local=False):
+    # One JSON line. The app holds the write end open until it wants to cancel.
+    message = json.loads(sys.stdin.buffer.readline())
+    return speak_now(message, local=local, parent_pipe=msvcrt.get_osfhandle(sys.stdin.fileno()))
+
+
 if __name__ == "__main__":
     if sys.argv[1:] in (["--speak"], ["--cue"]):
-        # One JSON line from the avatar. Closing the pipe cancels even during startup.
-        message = json.loads(sys.stdin.buffer.readline())
-
-        def watch_parent():
-            os.read(sys.stdin.fileno(), 1)
-            cancelled.set()
-
-        threading.Thread(target=watch_parent, daemon=True).start()
-        speak_now(message, local=sys.argv[1] == "--cue")
+        speak_from_app(local=sys.argv[1] == "--cue")
     else:
         # Playback subprocesses never need the MCP server and its imports.
         from mcp.server.fastmcp import FastMCP
