@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
 from engine import APP, DATA, DEFAULT_MODEL, Runtime, Session, Roster, history, write_json
 from permissions import Permissions, TOOLS, allowed, load_defaults
 from startup import TITLE, Ollama, focus_window
+from identity import set_taskbar_identity, shell_icon
 
 # Reuse the working audio stack without starting the VS Code client.
 sys.path.insert(0, str(APP.parent/"Avatar"))
@@ -95,7 +96,7 @@ class Studio(QWidget):
     def __init__(self, data=DATA, runtime=Runtime, speaker=Speech, discover=True):
         super().__init__()
         self.setWindowTitle(TITLE)
-        self.setWindowIcon(QIcon(str(APP/"studio.ico")))
+        self.setWindowIcon(QIcon(str(shell_icon(data))))
         self.starting = discover
         self.resize(1190, 830)
         self.setMinimumSize(1030, 700)
@@ -160,7 +161,13 @@ class Studio(QWidget):
         side = QVBoxLayout(rail)
         side.setContentsMargins(18, 22, 18, 20)
         side.setSpacing(9)
-        side.addWidget(label("Voice Studio", "brand"))
+        brand = QHBoxLayout()
+        brand.setSpacing(9)
+        logo = QLabel()
+        logo.setPixmap(self.windowIcon().pixmap(32, 32))
+        brand.addWidget(logo)
+        brand.addWidget(label("Voice Studio", "brand"), 1)
+        side.addLayout(brand)
         side.addWidget(label("CLINE   /   LOCAL SDK", "eyebrow"))
         self.orb = Orbit()
         self.orb.selected.connect(self.select)
@@ -973,8 +980,12 @@ class Studio(QWidget):
 
 
 if __name__ == "__main__":
+    set_taskbar_identity()
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = QApplication(sys.argv)
+    app.setApplicationName(TITLE)
+    app.setWindowIcon(QIcon(str(shell_icon(DATA))))
     DATA.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(DATA/"studio.lock"))
     if not lock.tryLock(100):

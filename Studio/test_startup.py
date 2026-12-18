@@ -30,6 +30,38 @@ class Startup(unittest.TestCase):
         self.service.received(reply)
         reply.deleteLater.assert_called_once()
 
+    def test_windows_identity_and_icon_sizes(self):
+        import ctypes
+        from PyQt5.QtGui import QIcon
+        from identity import APP_ID, ICON, set_taskbar_identity
+
+        set_taskbar_identity()
+        value = ctypes.c_wchar_p()
+        ctypes.OleDLL("shell32").GetCurrentProcessExplicitAppUserModelID(ctypes.byref(value))
+        try:
+            self.assertEqual(value.value, APP_ID)
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(value)
+        sizes = {size.width() for size in QIcon(str(ICON)).availableSizes()}
+        self.assertTrue({16, 24, 32, 48, 256}.issubset(sizes))
+
+    def test_shell_icon_cache_tracks_the_artwork(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import identity
+
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            icon = identity.shell_icon(data)
+            self.assertEqual(icon.read_bytes(), identity.ICON.read_bytes())
+            self.assertEqual(identity.shell_icon(data), icon)
+            replacement = data/"replacement.ico"
+            replacement.write_bytes(b"new icon bytes")
+            with patch.object(identity, "ICON", replacement):
+                updated = identity.shell_icon(data)
+                self.assertNotEqual(updated, icon)
+                self.assertEqual(updated.read_bytes(), replacement.read_bytes())
+
     def test_reuse(self):
         self.reply()
         self.spawn.assert_not_called()

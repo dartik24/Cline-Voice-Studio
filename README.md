@@ -101,7 +101,7 @@ Double-click **Start Studio.cmd** in File Explorer, or run the following command
 
 Studio starts the Cline worker, loads Whisper and checks Ollama at `127.0.0.1:11434`. If Ollama isn't running, Studio starts it in the background. Wait for **Send** to become available and choose your installed model from the **Ollama** menu.
 
-**Optional desktop shortcut.** From the project folder, run `.\scripts\New-Shortcut.ps1`. The shortcut opens Studio without a console. If your PowerShell policy blocks the script, you can keep using **Start Studio.cmd**. If you move the project, rename the old shortcut and run the script again.
+**Optional desktop shortcut.** From the project folder, run `.\scripts\New-Shortcut.ps1`. The shortcut opens Studio without a console. To refresh an existing shortcut for this checkout after an icon update, run `.\scripts\New-Shortcut.ps1 -Refresh`. If your PowerShell policy blocks the script, you can keep using **Start Studio.cmd**. If you move the project, rename the old shortcut and run the script again.
 
 ## Try a first task
 
