@@ -3,8 +3,14 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 let searches = 0;
 globalThis.fetch = async (url, options) => {
   const target = new URL(url);
-  if (target.href === "http://127.0.0.1:11434/api/show")
-    return Response.json({parameters:JSON.parse(options.body).model==="small-test" ? "num_ctx 8192" : "num_ctx 32768"});
+  if (target.href === "http://127.0.0.1:11434/api/show") {
+    const {model} = JSON.parse(options.body);
+    if (model === "gemma4:12b" || model === "limited" || model === "large")
+      return Response.json({model_info:{"general.architecture":"mock",
+        "mock.context_length":model === "limited" ? 12288 : 262144,
+        "general.parameter_count":model === "large" ? 35e9 : 12e9}});
+    return Response.json({parameters:model==="small-test" ? "num_ctx 8192" : "num_ctx 32768"});
+  }
   if (target.origin === "https://html.duckduckgo.com" && target.pathname === "/html/") {
     searches++;
     const q = target.searchParams.get("q");
@@ -24,7 +30,14 @@ globalThis.fetch = async (url, options) => {
   if (model==="small-test" && body.options?.num_ctx !== 8192)
     throw Error("Unexpected context size "+body.options?.num_ctx);
   const message={role:"assistant",content:"Simulated final for "+model};
-  if (last.role==="user" && prompt.startsWith("probe document ")) {
+  if (prompt==="window probe") {
+    message.content=String(body.options?.num_ctx);
+  } else if (last.role==="user" && prompt==="delegate example") {
+    message.content="";
+    message.tool_calls=[{function:{name:"delegate_tasks",arguments:{tasks:["request a read","write test child.txt"]}}}];
+  } else if (last.role==="tool" && history.some(m=>m.content==="delegate example")) {
+    message.content="Reports received "+prompt.slice(0,1200);
+  } else if (last.role==="user" && prompt.startsWith("probe document ")) {
     message.content="";
     message.tool_calls=[{function:JSON.parse(prompt.slice(15))}];
   } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).startsWith("probe document "))) {

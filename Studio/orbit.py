@@ -145,6 +145,8 @@ class Orbit(QWidget):
                 self.satellites[index] = Satellite(self, index)
             child = self.satellites[index]
             title = f"{agent.name}  /  {agent.status}"
+            if agent.parent_id:
+                title += f"  /  Child of Agent {agent.parent_agent:02}"
             if index == speaker:
                 title += "  /  Speaking"
             child.setAccessibleName(title)
@@ -218,6 +220,8 @@ class Orbit(QWidget):
             return
         if highlight or speaking or listening or s.busy or s.unread:
             color = QColor("#ffba66") if s.requests else QColor("#6ef9ce") if listening or s.unread else ink
+            if s.parent_id and not s.busy and s.outcome in ("Failed","Completed"):
+                color = QColor("#ff8692" if s.outcome=="Failed" else "#6ef9ce")
             ring = radius*1.43
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(tint(color, 150 if highlight or speaking or s.requests else 75), 1.4))
@@ -235,6 +239,29 @@ class Orbit(QWidget):
                     p.drawLine(axis*ring, axis*(ring+1+radius*.22*energy*(1+math.sin(8*t+j))))
         paint_shape(p, radius, ink, phase, t, energy, small, highlight)
 
+    def draw_family(self, p):
+        center = QPointF(self.width()/2, self.height()/2)
+        points = {self.sessions[self.center].id:QPointF()}
+        for i,satellite in self.satellites.items():
+            points[self.sessions[i].id] = QPointF(satellite.geometry().center())-center
+        for child in self.sessions:
+            if child.parent_id not in points:
+                continue
+            start,end = points[child.parent_id],points[child.id]
+            ink = (QColor("#ffba66") if child.requests else QColor("#ff8692") if child.outcome=="Failed"
+                   else QColor("#6ef9ce") if child.outcome=="Completed" else accent(child.agent-1))
+            p.setPen(QPen(tint(ink,95 if child.busy else 52),1.35))
+            p.drawLine(start,end)
+            if child.busy or child.unread:
+                fraction = (self.elapsed*.68+child.agent*.16)%1
+                if child.requests or not child.busy:
+                    fraction = 1-fraction
+                pos = start+(end-start)*fraction
+                glow(p,pos,10,ink,180)
+                p.setBrush(ink.lighter(150))
+                p.setPen(Qt.NoPen)
+                p.drawEllipse(pos,2.4,2.4)
+
     def paintEvent(self, event):
         if not self.sessions:
             return
@@ -244,6 +271,7 @@ class Orbit(QWidget):
         r = self.size_unit*.368
         ink = accent(self.sessions[self.center].agent-1)
         glow(p, QPointF(), 1.32*r, ink, 30)
+        self.draw_family(p)
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QColor("#2c405b"), 1))
         p.drawEllipse(QPointF(), r, r)

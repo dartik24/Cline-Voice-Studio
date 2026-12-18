@@ -14,6 +14,16 @@
 
 Agents can work concurrently. Ollama may queue generations depending on memory and its parallel request settings. Studio leaves those settings unchanged. Closing Studio stops active agents.
 
+## Delegating work
+
+1. Choose the agent that should coordinate the work. In **Act**, open **Tools and approvals**, enable **Delegate tasks** and save. This is off by default. Leave approval on **Ask first** to review assignments before Studio creates children.
+2. Try “Delegate two tasks. Have one child inspect the folder structure and the other review the tests. Summarize their findings.” The model decides whether to call the tool. It can submit one batch per turn, with up to three open children per parent chat. End old child tasks to free space.
+3. Each child gets the parent's model, its own conversation and a copy of the parent's current sandbox when its turn starts. Children run one at a time within a group. They receive their assignment, relevant project and global memory, and their own notes. They do not inherit the entire parent transcript or private notes. Children cannot delegate or run global commands. Other tool restrictions and auto-approvals follow the parent. Change these on the parent.
+4. Animated lines connect children to the parent. Select a numbered shape to inspect its assignment or interrupt running work. An amber ring indicates a request for approval. Child replies start muted. The parent announces approval requests and receives a report of up to 4,000 characters per child. Expand the status rows in the parent chat or open each child for its full reply. Automatic memory learning skips delegated turns and child replies.
+5. After the group finishes, select a child and click **To parent...** to review its changes. Accepted files go into the parent sandbox. Conflicting files stay blocked. Repeat for the other children. Ask the parent to inspect or test the combined files. Only the parent's **Merge...** applies the changes to your original project.
+
+Use **Cancel task** on a child to stop that assignment or **Cancel group** on the waiting parent to stop the batch. Cancelling or ending the parent task removes its sandbox and all linked child sandboxes after confirmation. Closing Studio also discards unmerged files. Child chats remain available for review. Deleting a parent chat removes its children, their chats and their private memory.
+
 ## Private sandboxes
 
 Choose the project folder you want the agent to start from. On the first task, Studio copies files to `%LOCALAPPDATA%\ClineVoiceStudio\sandboxes\<chat ID>`. Two agents can start from the same project without sharing their edits. The copy stays available after a reply, while switching agents or chats, and when interrupting with a correction.
@@ -36,9 +46,13 @@ For a local Python dependency, place a compatible pure Python wheel in the proje
 
 ## Context usage
 
-The bar shows the selected chat's latest input and output token count against the configured Ollama window. Studio checks the model's configured context size and maximum, using the SDK default of 32,768 when metadata is unavailable. The count updates after model requests. Amber and red indicate higher usage.
+The bar shows the selected chat's latest input and output token count against the window Studio requests from Ollama. The count updates after model requests. Amber and red indicate higher usage.
 
-Cline can compress automatically as the window fills. You can also click **Compress** while that agent is idle. Studio reports progress on screen and gives a short voice cue when **Read replies** is on. The local model summarizes working context and may omit details. The full transcript remains visible. A tilde marks the estimate after compression until the next measured request. If compression cannot reduce the context, Studio keeps the existing context.
+Before the first message, choose **Auto** or a limit from **8K** to **128K**. Studio saves the choice for that model. Auto respects an explicit Ollama model context setting. Otherwise it estimates a window using model size and NVIDIA GPU capacity. On a 16 GiB GPU, the standard `gemma4:12b` defaults to 64K, while models above 16 billion parameters generally start at 16K. Studio caps requests at the model's reported maximum. Children use at most 16K. Missing hardware or model details can make the estimate less accurate. These are starting points, not measured performance limits.
+
+When `nvidia-smi` is available the sidebar shows free and total memory on the first GPU every 30 seconds. The reading turns amber below 1.5 GiB free. If replies slow down, check `ollama ps` for CPU offloading and try a smaller window in a new chat. Studio leaves global Ollama settings unchanged.
+
+When the last token count reaches 80% of the window, Studio attempts compression before the next message. Cline also manages compression during a turn. You can click **Compress** while that agent is idle. Studio reports progress on screen and gives a short voice cue when **Read replies** is on. The local model summarizes working context and may omit details. The full transcript remains visible. A tilde marks the estimate after compression until the next measured request. If compression cannot reduce the context, Studio keeps the existing context.
 
 ## Persistent memory
 

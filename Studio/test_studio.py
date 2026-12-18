@@ -79,6 +79,134 @@ class Desktop(unittest.TestCase):
     def reply(self, s, kind, **data):
         self.win.receive(dict(id=s.id, turn=s.turn, type=kind, **data))
 
+    def test_delegated_turn_from_approval_to_parent_report(self):
+        w = self.win
+        a = w.active
+        a.model = "gemma4:12b"
+        (Path(a.folder)/"example.txt").write_text("private text")
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.runtime.start()
+            self.wait(lambda: w.catalog)
+            self.assertIn("delegate_tasks",w.catalog)
+            w.set_tools(a,{"delegate_tasks":"ask","web_search":"off","editor":"auto"})
+            w.run(a,"delegate example")
+            self.wait(lambda: a.requests)
+            self.assertEqual(len(w.sessions),2)
+            w.answer(True)
+            self.wait(lambda: len(w.sessions)==4 and w.sessions[2].requests)
+            child,other = w.sessions[2:]
+            self.assertEqual(child.parent_id,a.id)
+            self.assertEqual(other.status,"Queued")
+            self.assertIn("web_search",w.disabled_tools(child))
+            self.choose(2)
+            self.assertEqual(child.limit,16384)
+            w.answer(True)
+            self.wait(lambda: not a.busy)
+            self.assertIn("Simulated final",a.messages[-1][1])
+            self.assertEqual((w.sandbox_path(other)/"child.txt").read_text(),"private change")
+            self.assertFalse((w.sandbox_path(a)/"child.txt").exists())
+            self.assertFalse((Path(a.folder)/"child.txt").exists())
+            self.assertEqual(studio.Session.load(w.history_dir/(child.id+".json")).parent_id,a.id)
+            self.assertTrue(all(line.agent==a.agent for line in w.audio if line.kind=="report"))
+            self.assertTrue(any(line.agent==a.agent and line.kind=="report" for line in w.audio))
+            self.assertFalse(w.new_button.isEnabled())
+            self.choose(3)
+            with patch.object(studio.MergeReview,"exec_",return_value=1):
+                w.merge_button.click()
+                self.wait(lambda: not w.file_job)
+                self.assertEqual((w.sandbox_path(a)/"child.txt").read_text(),"private change")
+                self.assertFalse((Path(a.folder)/"child.txt").exists())
+                self.choose(0)
+                w.merge_button.click()
+                self.wait(lambda: not w.file_job)
+                self.assertEqual((Path(a.folder)/"child.txt").read_text(),"private change")
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+                w.delete_chat(w.items[a.id])
+            self.wait(lambda: not w.deleting)
+            self.assertEqual(len(w.sessions),2)
+            self.assertEqual((Path(a.folder)/"child.txt").read_text(),"private change")
+            for s in (child,other,a):
+                self.assertFalse(w.sandbox_path(s).exists())
+                self.assertNotIn(s.id,w.items)
+
+    def test_cancel_group_while_child_needs_approval(self):
+        w = self.win
+        a = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(a,{"delegate_tasks":"auto"})
+            w.run(a,"delegate example")
+            self.wait(lambda: len(w.sessions)==4 and w.sessions[2].requests)
+            child,queued = w.sessions[2:]
+            self.assertIn("Child of Agent 01",w.orb.satellites[2].accessibleName())
+            self.assertIn("03",w.status.text())
+            w.resize(1030,700)
+            QTest.qWait(40)
+            self.assertLessEqual(w.minimumSizeHint().width(),w.minimumWidth())
+            self.assertEqual(w.cancel_button.text(),"Cancel group")
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+                w.cancel()
+            self.wait(lambda: not a.busy and not child.busy and not w.file_job)
+            self.assertFalse(queued.queued)
+            self.assertFalse(w.sandbox_path(child).exists())
+            self.assertFalse(w.sandbox_path(a).exists())
+            self.assertFalse(w.sandbox_path(queued).exists())
+            self.assertFalse(child.requests)
+
+    def test_restrict_child_and_cancel_queued_work(self):
+        w = self.win
+        parent = w.active
+        w.set_tools(parent,{"delegate_tasks":"ask","run_commands":"auto"})
+        w.run(parent,"delegate")
+        self.reply(parent,"ready",sandbox="test")
+        self.reply(parent,"delegate",token="batch",tasks=["first","second","third"])
+        child,queued,last = w.sessions[2:]
+        self.reply(child,"ready",sandbox="test")
+        self.reply(child,"approval",token="edit",tool="editor",input={})
+        w.set_tools(parent,{"editor":"off","delegate_tasks":"ask"})
+        self.assertFalse(child.requests)
+        self.assertFalse(w.runtime.messages[-1]["approve"])
+        self.choose(3)
+        w.cancel()
+        self.assertFalse(queued.queued)
+        self.reply(child,"error",text="failed")
+        self.assertTrue(last.busy)
+        self.reply(last,"final",text="done")
+        reports = w.runtime.messages[-1]["reports"]
+        self.assertEqual({row["status"] for row in reports},{"Completed","Failed","Cancelled"})
+        self.assertFalse(parent.batch)
+
+    def test_model_settings_persist_per_model(self):
+        w = self.win
+        self.assertTrue(hasattr(w,"context_choice"))
+        w.model.setEditText("gemma4:12b")
+        w.context_choice.setCurrentText("128K")
+        w.model.setEditText("another")
+        self.assertEqual(w.context_choice.currentText(),"Auto")
+        w.model.setEditText("gemma4:12b")
+        w.run(w.active,"hello")
+        self.assertEqual(w.runtime.messages[-1]["context"],131072)
+        self.assertEqual(studio.Roster(w.roster.path,[]).contexts["gemma4:12b"],131072)
+
+    def test_parent_switch_is_explicit_and_restored(self):
+        w = self.win
+        parent = w.active
+        catalog = {"delegate_tasks":{"description":"Assign tasks"}}
+        dialog = studio.AgentTools(w,parent,catalog,{},set())
+        row = dialog.rows["delegate_tasks"]
+        self.assertFalse(row.enabled.isChecked())
+        row.enabled.click()
+        w.set_tools(parent,*dialog.choices())
+        settings = studio.Roster(w.roster.path,[]).tools[parent.agent]
+        self.assertTrue(studio.tool_enabled("delegate_tasks",settings))
+        self.assertNotIn("delegate_tasks",studio.allowed(parent,set(),settings))
+        self.assertFalse(w.tool_options(w.sessions[1])["delegate"])
+        self.assertTrue(w.tool_options(parent)["delegate"])
+        dialog.close()
+
     def test_memory_cleanup_and_reuse(self):
         w = self.win
         a,b = w.sessions

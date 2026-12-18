@@ -3,6 +3,8 @@ import html
 import json
 import os
 import sqlite3
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import threading
@@ -17,7 +19,7 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
                              QVBoxLayout, QWidget)
 
 from engine import APP, DATA, DEFAULT_MODEL, Runtime, Session, Roster, history, write_json
-from permissions import AgentTools, TOOLS, allowed, load_defaults, tool_enabled
+from permissions import AgentTools, TOOLS, READ_ONLY, allowed, load_defaults, tool_enabled
 from startup import TITLE, Ollama, focus_window
 from identity import set_taskbar_identity, shell_icon
 from workspaces import MergeReview, discard, forget_copy
@@ -45,6 +47,7 @@ class VoiceLine(NamedTuple):
 
 # Short fixed phrases keep private filenames, commands and tool output out of speech.
 APPROVALS = {
+    "delegate_tasks": "delegate tasks to child agents",
     "read_pdf": "read a PDF", "read_document": "read a document", "read_spreadsheet": "read a spreadsheet",
     "read_files": "read files", "search_codebase": "search the code",
     "editor": "edit files", "apply_patch": "apply a patch",
@@ -99,6 +102,7 @@ def label(text, name=""):
 
 
 class Studio(QWidget):
+    gpu_reading = pyqtSignal(int,int)
     recorded = pyqtSignal(str, str)
     volume = pyqtSignal(float)
     decoding = pyqtSignal()
@@ -139,6 +143,7 @@ class Studio(QWidget):
         self.delete_timer.timeout.connect(lambda: self.delete_failed("Cline did not respond in time."))
         self.index = 0
         self.hover_index = -1
+        self.vram = 0
         self.build()
         self.recorded.connect(self.finish_recording)
         self.volume.connect(lambda n: setattr(self.orb, "level", n))
@@ -151,11 +156,37 @@ class Studio(QWidget):
             self.save_roster()
         QApplication.instance().installEventFilter(self)
         if discover:
+            self.gpu_reading.connect(self.update_gpu)
+            self.gpu_timer = QTimer(self)
+            self.gpu_timer.setInterval(30000)
+            self.gpu_timer.timeout.connect(self.check_gpu)
+            if shutil.which("nvidia-smi"):
+                self.gpu_timer.start()
+                self.check_gpu()
             self.footer.setText("Connecting to local Ollama...")
             self.ollama = Ollama(self)
             self.ollama.finished.connect(self.models_loaded)
             self.ollama.check()
             QTimer.singleShot(0, self.warm_start)
+
+    def check_gpu(self):
+        def probe():
+            try:
+                raw = subprocess.check_output(["nvidia-smi","--query-gpu=memory.total,memory.free",
+                    "--format=csv,noheader,nounits"], timeout=4, text=True,
+                    stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+                total,free = map(int,raw.splitlines()[0].split(","))
+                self.gpu_reading.emit(total,free)
+            except (OSError,ValueError,IndexError,RuntimeError,subprocess.SubprocessError):
+                pass
+        threading.Thread(target=probe,daemon=True).start()
+
+    def update_gpu(self,total,free):
+        self.vram = total
+        self.gpu.setText(f"GPU   {free/1024:.1f} / {total/1024:.0f} GiB free")
+        self.gpu.setStyleSheet("color:#ffbc75" if free<1536 else "")
+        self.gpu.setToolTip("Low GPU memory. Additional models may run partly on CPU." if free<1536
+                            else "Free and total memory on the first NVIDIA GPU. Refreshed every 30 seconds.")
 
     def warm_start(self):
         if not self.isVisible():
@@ -189,7 +220,12 @@ class Studio(QWidget):
         self.memory_button = button("Memory", self.show_memory)
         brand.addWidget(self.memory_button)
         side.addLayout(brand)
-        side.addWidget(label("CLINE   /   LOCAL SDK", "eyebrow"))
+        stats = QHBoxLayout()
+        stats.addWidget(label("CLINE   /   LOCAL SDK", "eyebrow"))
+        stats.addStretch()
+        self.gpu = label("", "soft")
+        stats.addWidget(self.gpu)
+        side.addLayout(stats)
         self.orb = Orbit()
         self.orb.selected.connect(self.select)
         self.orb.hovered.connect(self.hover)
@@ -249,11 +285,19 @@ class Studio(QWidget):
         self.model.setEditable(True)
         self.model.setMinimumWidth(210)
         self.model.setInsertPolicy(QComboBox.NoInsert)
-        self.model.editTextChanged.connect(lambda v: setattr(self.active, "model", v.strip()))
+        self.model.editTextChanged.connect(self.change_model)
         row.addWidget(self.model)
         main.addLayout(row)
         meter = QHBoxLayout()
         meter.addWidget(label("CONTEXT", "eyebrow"))
+        self.context_choice = QComboBox()
+        self.context_choice.setAccessibleName("Context window for this model")
+        self.context_choice.addItem("Auto",0)
+        for size in (8,16,32,64,128):
+            self.context_choice.addItem(f"{size}K",size*1024)
+        self.context_choice.setStyleSheet("QComboBox {padding:3px 8px;}")
+        self.context_choice.currentIndexChanged.connect(self.set_window)
+        meter.addWidget(self.context_choice)
         self.context_bar = QProgressBar()
         self.context_bar.setAccessibleName("Context window used")
         self.context_bar.setFixedHeight(8)
@@ -344,6 +388,33 @@ class Studio(QWidget):
             self.entry.moveCursor(self.entry.textCursor().End)
         self.entry.setFocus()
 
+    def change_model(self, value):
+        self.active.model = value.strip()
+        self.sync_window()
+
+    def sync_window(self):
+        s = self.active
+        limit = self.roster.contexts.get(s.model,0)
+        self.context_choice.blockSignals(True)
+        self.context_choice.setCurrentIndex(self.context_choice.findData(limit))
+        self.context_choice.blockSignals(False)
+        self.context_choice.setToolTip("Child agents use at most 16K." if s.parent_id else
+            "Saved per model. Auto uses model metadata and GPU capacity. Choose before starting a chat.")
+
+    def set_window(self):
+        s = self.active
+        if not s.model or s.ready or s.busy or s.parent_id:
+            self.sync_window()
+            return
+        previous = self.roster.contexts.copy()
+        if self.context_choice.currentData():
+            self.roster.contexts[s.model] = self.context_choice.currentData()
+        else:
+            self.roster.contexts.pop(s.model,None)
+        if not self.save_roster():
+            self.roster.contexts = previous
+            self.sync_window()
+
     def models_loaded(self, names, message):
         self.starting = False
         if names and DEFAULT_MODEL not in names:
@@ -355,6 +426,7 @@ class Studio(QWidget):
         self.model.addItems(names)
         self.model.setEditText(self.active.model)
         self.model.blockSignals(False)
+        self.sync_window()
         if message or self.footer.text() == "Connecting to local Ollama...":
             self.footer.setText(message or VOICE_STATUS)
         self.render()
@@ -393,18 +465,24 @@ class Studio(QWidget):
 
     def change_mode(self, mode):
         self.active.mode = mode.lower()
+        for child in self.children_of(self.active):
+            self.update_running_tools(child)
         self.show_permissions()
 
     def show_permissions(self):
-        settings = self.roster.tools.get(self.active.agent,{})
-        tools = allowed(self.active, self.defaults, settings)
-        self.tools_button.setEnabled(bool(self.catalog) and not self.deleting)
+        owner = self.parent_session(self.active) or self.active
+        settings = self.tool_settings(self.active)
+        tools = allowed(owner, self.defaults, settings)
+        self.tools_button.setEnabled(bool(self.catalog) and not self.deleting and not self.active.parent_id)
         if self.catalog:
             tools.intersection_update(self.catalog)
             enabled = sum(tool_enabled(name,settings) for name in self.catalog)
             self.tools_button.setText(f"Tools and approvals   {enabled}/{len(self.catalog)}")
             automatic = ", ".join(TOOLS[t] for t in TOOLS if t in tools) or "None"
             self.tools_button.setToolTip(f"{self.active.name} / Auto-approved tools\n{automatic}")
+            if self.active.parent_id:
+                self.tools_button.setText(f"Tools from Agent {self.active.parent_agent:02}")
+                self.tools_button.setToolTip("Edit permissions on the parent. Children cannot delegate or run global commands.")
         else:
             self.tools_button.setToolTip("Waiting for the local Cline SDK tool list")
 
@@ -415,13 +493,34 @@ class Studio(QWidget):
             self.set_tools(s,*dialog.choices())
         dialog.deleteLater()
 
+    def parent_session(self,s):
+        return next((p for p in self.sessions if p.id == s.parent_id),None) if s.parent_id else None
+
+    def children_of(self,s):
+        return [c for c in self.sessions if c.parent_id==s.id]
+
+    def tool_settings(self,s):
+        if not s.parent_id:
+            return self.roster.tools.get(s.agent,{})
+        parent = self.parent_session(s)
+        if not parent:
+            return dict.fromkeys(TOOLS,"off")
+        settings = dict(self.roster.tools.get(parent.agent,{}),delegate_tasks="off",run_commands="off")
+        if parent.mode=="plan":
+            settings.update(dict.fromkeys(TOOLS.keys()-READ_ONLY,"off"))
+        return settings
+
     def disabled_tools(self,s):
-        return sorted(k for k,v in self.roster.tools.get(s.agent,{}).items() if v == "off")
+        return sorted(k for k,v in self.tool_settings(s).items() if v == "off")
+
+    def tool_options(self,s):
+        settings = self.tool_settings(s)
+        return dict(disabled=self.disabled_tools(s),allowShell=tool_enabled("run_commands",settings),
+                    delegate=tool_enabled("delegate_tasks",settings))
 
     def update_running_tools(self,s):
         if s.busy and not s.stopping:
-            self.dispatch(s,"tools",disabled=self.disabled_tools(s),
-                          allowShell=tool_enabled("run_commands",self.roster.tools.get(s.agent,{})))
+            self.dispatch(s,"tools",**self.tool_options(s))
             for token in list(s.requests):
                 self.maybe_approve(s,token)
 
@@ -447,6 +546,8 @@ class Studio(QWidget):
         s.auto_approve = overrides
         # Resolve pending requests only after all three layers have been applied.
         self.update_running_tools(s)
+        for child in self.children_of(s):
+            self.update_running_tools(child)
         self.render()
 
     def maintain_memory(self):
@@ -489,11 +590,11 @@ class Studio(QWidget):
         req = s.requests.get(token)
         if not s.busy or s.stopping or not req:
             return
-        settings = self.roster.tools.get(s.agent,{})
+        settings = self.tool_settings(s)
         tool = req["tool"]
         if not tool_enabled(tool,settings):
             self.respond(s,token,False)
-        elif tool in allowed(s, self.defaults, settings):
+        elif tool in allowed(self.parent_session(s) or s, self.defaults, settings):
             self.respond(s, token, True, automatic=True)
 
     def select(self, index):
@@ -516,6 +617,7 @@ class Studio(QWidget):
         self.entry.setPlainText(s.draft)
         self.entry.moveCursor(self.entry.textCursor().End)
         self.model.setEditText(s.model)
+        self.sync_window()
         self.mode.setCurrentText(s.mode.title())
         self.redraw_log()
         self.render()
@@ -523,6 +625,10 @@ class Studio(QWidget):
 
     def render(self):
         s = self.active
+        parent = self.parent_session(s)
+        child_busy = any(c.busy or c.queued for c in self.children_of(s))
+        locked = s.queued or bool(s.parent_id and (not parent or not s.sandboxed or
+                      (parent.busy and not s.busy)))
         listening = bool(self.recording)
         speaker = next((i for i, agent in enumerate(self.sessions) if agent.agent == self.speaking), None)
         self.orb.sync(self.sessions, self.index, speaker, listening)
@@ -531,30 +637,36 @@ class Studio(QWidget):
         self.manage.setEnabled(not listening)
         self.show_permissions()
         self.audio_label()
-        self.status.setText(s.status)
+        pending = next((c for c in self.children_of(s) if c.requests),None)
+        self.status.setText(f"{pending.name} needs approval" if pending else s.status)
+        self.status.setToolTip("Select the amber child to review its request." if pending else "")
         self.welcome.setVisible(not s.messages)
         self.log.setVisible(bool(s.messages))
-        self.new_button.setEnabled(not s.busy and not listening)
+        self.new_button.setEnabled(not (s.busy or listening or s.parent_id or child_busy))
         folder_name = (Path(s.folder).name or s.folder) if s.folder else "Choose workspace"
         self.workspace.setText("Folder   /   " + self.workspace.fontMetrics().elidedText(folder_name, Qt.ElideMiddle, 118))
         self.workspace.setToolTip(f"Source folder for this chat's private copy\n{s.folder}" if s.folder
                                   else "Choose a folder to copy for this chat")
         self.sandbox_button.setEnabled(s.sandboxed)
-        self.merge_button.setEnabled(s.sandboxed and not (s.busy or listening or self.file_job))
+        self.merge_button.setEnabled(s.sandboxed and not (s.busy or listening or self.file_job or locked or child_busy))
+        self.merge_button.setText("To parent..." if s.parent_id else "Merge...")
+        self.merge_button.setToolTip("Review changes for the parent sandbox" if s.parent_id else
+                                     "Review changes for the original folder")
         self.sandbox_button.setToolTip(str(self.sandbox_path(s)) if s.sandboxed
                                        else "Studio creates a private copy when you send the first task.")
         self.show_context(s, listening)
-        for w in (self.model, self.workspace):
-            w.setEnabled(not s.busy and not listening and not s.ready and not s.sandboxed)
-        self.mode.setEnabled(not s.busy and not listening)
-        self.cancel_button.setVisible(s.busy)
-        self.cancel_button.setText("Cancel compression" if s.manual_compression else "Cancel task")
+        for w in (self.model, self.workspace, self.context_choice):
+            w.setEnabled(not (s.parent_id or s.busy or listening or s.ready or s.sandboxed))
+        self.mode.setEnabled(not (s.busy or listening or s.parent_id or child_busy))
+        self.cancel_button.setVisible(s.busy or s.queued)
+        self.cancel_button.setText("Cancel group" if s.batch else "Cancel compression" if s.manual_compression else "Cancel task")
         self.cancel_button.setEnabled(not s.stopping)
         self.talk_button.setText("Cancel recording" if listening else "Talk   [Space]")
-        self.talk_button.setEnabled(not s.stopping)
+        self.talk_button.setEnabled(not (s.stopping or locked))
         self.send_button.setText("Interrupt" if s.busy else "Send")
         self.send_button.setToolTip("Stop this turn and send a correction" if s.busy else "Send this task")
-        self.send_button.setEnabled(not self.starting and not listening and not s.stopping)
+        self.send_button.setEnabled(not (self.starting or listening or s.stopping or locked or
+                                         (child_busy and not s.busy)))
         self.mute.setVisible(self.speaking is not None or bool(self.audio))
         self.proceed.setVisible(bool(s.command) and not s.stopping)
         self.review.setVisible(bool(s.requests) and not s.stopping)
@@ -565,7 +677,8 @@ class Studio(QWidget):
                 button_obj.setDown(False)
             if key:
                 req = s.requests[key]
-                title = "Search the web using DuckDuckGo" if req["tool"] == "web_search" else req["tool"]
+                title = {"web_search":"Search the web using DuckDuckGo",
+                         "delegate_tasks":"Create child agents"}.get(req["tool"],req["tool"])
                 self.review_title.setText(f"{s.name}   /   Review {title}")
                 self.preview.setPlainText(json.dumps(req["input"], ensure_ascii=False, indent=2))
 
@@ -662,6 +775,8 @@ class Studio(QWidget):
             dot.fill(accent(s.agent-1))
             item.setIcon(QIcon(dot))
         owner = s.name + (" (Legacy)" if s.legacy else "")
+        if s.parent_id:
+            owner += f"  /  Child of {s.parent_agent:02}"
         item.setText(f"{owner}   /   {s.title}")
         info = "\nOriginal agent unknown. Assigned a shape for this chat." if s.legacy else ""
         copy = f"\n{self.sandbox_path(s)}" if s.sandboxed else ""
@@ -682,7 +797,7 @@ class Studio(QWidget):
 
     def new(self):
         s = self.active
-        if s.busy or self.file_job or self.recording:
+        if s.busy or self.file_job or self.recording or s.parent_id:
             return
         if self.sandbox_path(s).is_dir():
             if self.confirm_discard("Start a new session and end this task?"):
@@ -700,7 +815,7 @@ class Studio(QWidget):
         if owner.id == sid:
             self.select(index)
             return
-        if owner.busy:
+        if owner.busy or any(c.sandboxed or c.queued or c.busy for c in self.children_of(owner)):
             self.recent.setCurrentItem(self.items.get(self.active.id))
             self.footer.setText(f"{owner.name} is working. Wait for it to finish before reopening this chat.")
             return
@@ -721,12 +836,12 @@ class Studio(QWidget):
         s = self.sessions[index]
         menu = QMenu(self)
         finish = menu.addAction("End task and remove sandbox...")
-        finish.setEnabled(s.sandboxed and not s.busy)
+        finish.setEnabled(s.sandboxed and not self.team_working(s))
         menu.addSeparator()
         chat = menu.addAction("Delete current chat...")
-        chat.setEnabled(s.id in self.items and not s.busy)
+        chat.setEnabled(s.id in self.items and not self.team_working(s))
         agent = menu.addAction(f"Delete {s.name}...")
-        agent.setEnabled(not s.busy)
+        agent.setEnabled(not self.team_working(s))
         choice = menu.exec_(pos)
         if choice is agent:
             self.delete_agent(index)
@@ -746,15 +861,21 @@ class Studio(QWidget):
             self.delete_chat(item)
         menu.deleteLater()
 
+    def team_working(self,s):
+        parent = self.parent_session(s)
+        return bool(s.busy or s.queued or (parent and parent.busy) or
+                    any(c.busy or c.queued for c in self.children_of(s)))
+
     def delete_chat(self, item):
         sid = item.data(Qt.UserRole)
         if self.recording or self.deleting:
             return
-        if any(s.id == sid and s.busy for s in self.sessions):
+        if any(s.id == sid and self.team_working(s) for s in self.sessions):
             self.footer.setText("Finish or cancel the running task before deleting its chat.")
             return
         question = (f"Delete this conversation and its saved Cline context?\n\n{item.text()}\n\n"
                     "This deletes the sandbox, unmerged work and anything learned from this chat. "
+                    "Linked children, their chats and unmerged changes will also be deleted. "
                     "Merged files stay in the original folder.")
         if QMessageBox.question(self, "Delete conversation?", question,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
@@ -764,13 +885,13 @@ class Studio(QWidget):
         s = self.sessions[index]
         if self.recording or self.deleting:
             return
-        if s.busy:
+        if self.team_working(s):
             self.footer.setText(f"Finish or cancel {s.name}'s task before deleting it.")
             return
         ids = [sid for sid, item in self.items.items() if item.data(Qt.UserRole+1) == s.agent]
         question = (f"Delete {s.name}, its draft and all {len(ids)} saved conversations, "
                     "including their Cline context?\n\nAll of this agent's private and learned notes, sandboxes and unmerged work "
-                    "will be deleted. Merged files stay in the original folders.")
+                    "will be deleted, including linked children and their chats. Merged files stay in the original folders.")
         if len(self.sessions) == 1:
             question += "\nA new empty agent will take its place."
         if QMessageBox.question(self, f"Delete {s.name}?", question,
@@ -778,6 +899,10 @@ class Studio(QWidget):
             self.begin_delete(ids, s)
 
     def begin_delete(self, ids, agent=None):
+        ids = [c.id for c in self.sessions if c.parent_id in ids] + ids
+        if any(s.id in ids and self.team_working(s) for s in self.sessions):
+            self.footer.setText("Finish the group before deleting it.")
+            return
         self.deleting = (deque(ids), agent)
         self.setEnabled(False)
         self.footer.setText("Deleting saved conversations...")
@@ -826,6 +951,9 @@ class Studio(QWidget):
         try:
             discard(self.history_dir.parent, sid)
             self.memory.delete_chat(sid)
+            for child in self.sessions:
+                if child.id==sid and child.parent_id:
+                    self.memory.delete_agent(child.agent)
             (self.history_dir/(sid+".json")).unlink(missing_ok=True)
         except (OSError, sqlite3.Error) as exc:
             self.delete_failed(f"Cline context removed but the transcript remains. {exc}")
@@ -840,6 +968,9 @@ class Studio(QWidget):
             self.stop_current()
         for index, s in enumerate(self.sessions):
             if s.id == sid:
+                if s.parent_id and s is not agent:
+                    self.remove_agent(s)
+                    break
                 blank = Session(s.folder, s.model, s.agent)
                 self.sessions[index] = blank
                 if s is agent:
@@ -867,7 +998,9 @@ class Studio(QWidget):
         self.select(self.index)
 
     def show_context(self, s, listening):
-        self.compress_button.setEnabled(s.ready and not (s.busy or listening or self.deleting))
+        self.compress_button.setEnabled(s.ready and not (s.busy or listening or self.deleting or
+            (s.parent_id and (not s.sandboxed or getattr(self.parent_session(s),"busy",True)))))
+        self.context_choice.setVisible(not s.parent_id)
         percent = min(100, round(100*s.used/s.limit)) if s.used and s.limit else 0
         self.context_bar.setValue(percent)
         level = "high" if percent >= 85 else "medium" if percent >= 65 else "low"
@@ -875,6 +1008,8 @@ class Studio(QWidget):
             self.context_bar.setProperty("level", level)
             self.context_bar.style().polish(self.context_bar)
         reading = "Waiting for token count" if s.ready else "New session"
+        if s.limit:
+            reading = f"{s.limit:,} tokens"
         if s.used and s.limit:
             reading = f"{'~' if s.estimated else ''}{s.used:,} / {s.limit:,}   {percent}%"
         self.context_label.setText("Compressing context..." if s.compressing else reading)
@@ -892,13 +1027,14 @@ class Studio(QWidget):
         s.announced.clear()
         self.render()
         self.dispatch(s, "compact", resume=True, folder=s.folder, sandboxed=s.sandboxed,
+                      parentId=s.parent_id,context=self.roster.contexts.get(s.model),vram=self.vram,
                       mode=s.mode, model=s.model)
 
     def sandbox_path(self, s):
         return self.history_dir.parent/"sandboxes"/s.id
 
     def confirm_discard(self, action):
-        question = (action + "\n\nThis removes the sandbox and all unmerged changes. "
+        question = (action + "\n\nThis removes the sandbox, linked child sandboxes and all unmerged changes. "
                     "Chat history and files already merged into the original folder are kept. "
                     "Choose No to go back and review changes.")
         return QMessageBox.question(self, "Discard unmerged work?", question, QMessageBox.Yes | QMessageBox.No,
@@ -916,7 +1052,7 @@ class Studio(QWidget):
         self.footer.setText({"review":"Checking the sandbox against the original folder...",
                              "merge":"Merging selected files...", "finish":"Ending task..."}[op])
         try:
-            self.runtime.send(dict(op=op, id=s.id, folder=s.folder, **fields))
+            self.runtime.send(dict(op=op, id=s.id, folder=s.folder, parentId=s.parent_id, **fields))
         except OSError as exc:
             self.sandbox_result(dict(id=s.id, type="sandbox_error", text=str(exc)))
 
@@ -944,20 +1080,36 @@ class Studio(QWidget):
             except sqlite3.Error as exc:
                 self.footer.setText(f"Files merged but memory could not be updated. {exc}")
                 return
-            text = f"Merged {msg['count']} file(s) into {s.folder}. {msg['remaining']} remaining."
+            destination = f"Agent {s.parent_agent:02}'s sandbox" if s.parent_id else s.folder
+            text = f"Merged {msg['count']} file(s) into {destination}. {msg['remaining']} remaining."
+            parent = self.parent_session(s)
+            if parent:
+                self.add(parent,"Studio",s.name+"   /   "+text)
+                self.save(parent)
             self.add(s, "Studio", text)
             self.save(s)
             self.footer.setText(text)
         elif msg["type"] == "released":
             s.learn_reply = None
             try:
+                for child in self.children_of(s):
+                    if child.sandboxed and not child.busy:
+                        self.dispatch(child,"release")
+                        self.memory.discard(child.id)
+                        discard(self.history_dir.parent,child.id)
+                        child.sandboxed = False
+                        child.outcome = "Archived"
+                        self.save(child)
                 self.memory.discard(s.id)
                 discard(self.history_dir.parent, s.id)
             except (OSError, sqlite3.Error) as exc:
                 self.footer.setText(f"Could not remove sandbox. {exc}")
                 return
             s.sandboxed = False
-            self.add(s, "Studio", "Task ended. The next message starts from a fresh copy of the original folder.")
+            if s.parent_id:
+                s.outcome = "Archived"
+            self.add(s, "Studio", "Child task ended. Sandbox removed." if s.parent_id else
+                     "Task ended. The next message starts from a fresh copy of the original folder.")
             self.save(s)
             if start_new:
                 self.replace(Session(s.folder, s.model, s.agent))
@@ -1011,29 +1163,121 @@ class Studio(QWidget):
         else:
             self.run(s, prompt)
 
-    def run(self, s, prompt):
+    def run(self, s, prompt, assignment=False):
         s.busy = True
         s.learn_reply = None
         s.turn += 1
         s.announced.clear()
-        self.add(s, "You", prompt)
+        if not assignment:
+            self.add(s, "You", prompt)
         self.save(s)
         self.render()
         try:
             notes = self.memory.recall(s, prompt)
-            learn = (self.memory.setting("enabled") and self.memory.setting("automatic")
+            learn = (not s.parent_id and self.memory.setting("enabled") and self.memory.setting("automatic")
                      and not project_save_requested(prompt))
             pending = self.memory.pending(s.id)
         except (sqlite3.Error, OSError, ValueError) as exc:
             notes, learn, pending = "", False, False
             self.footer.setText(f"Continuing without memory. {exc}")
         self.dispatch(s, "run", resume=s.ready, folder=s.folder, prompt=prompt, sandboxed=s.sandboxed,
-                      memory=notes, learn=learn, pending=pending, disabled=self.disabled_tools(s),
-                      allowShell=tool_enabled("run_commands",self.roster.tools.get(s.agent,{})),
+                      memory=notes, learn=learn, pending=pending, **self.tool_options(s),
+                      parentId=s.parent_id, context=self.roster.contexts.get(s.model), vram=self.vram, used=s.used,
                       mode=s.mode, model=s.model)
+
+    def delegate(self,parent,msg):
+        tasks = msg["tasks"]
+        if parent.stopping:
+            return
+        if (parent.parent_id or parent.mode!="act" or parent.batch or not 1<=len(tasks)<=3
+                or not tool_enabled("delegate_tasks",self.tool_settings(parent))
+                or len([c for c in self.children_of(parent) if c.sandboxed])+len(tasks)>3):
+            reason = "Delegation unavailable. End or merge and close older child tasks first. Continue independently."
+            self.add(parent,"Studio",reason)
+            self.dispatch(parent,"reports",token=msg["token"],reports=[{"error":reason}])
+            return
+        queue = deque()
+        parent.batch = dict(token=msg["token"],queue=queue,reports=[],current=None)
+        for task in tasks:
+            child = Session(parent.folder,parent.model,self.next_number())
+            child.parent_id,child.parent_agent = parent.id,parent.agent
+            child.queued = True
+            self.sessions.append(child)
+            self.roster.muted.add(child.agent)
+            self.add(child,"Assignment",task)
+            self.save(child)
+            self.add(parent,"Studio",f"{child.name}   /   {task}")
+            queue.append((child,task))
+        self.save_roster()
+        self.save(parent)
+        self.queue_cue(parent,"progress","delegate_tasks",f"Agent {parent.agent} assigned {len(tasks)} child tasks.")
+        self.next_child(parent)
+
+    def next_child(self,parent):
+        batch = parent.batch
+        if not batch or parent.stopping or batch["current"]:
+            return
+        if batch["queue"]:
+            child,task = batch["queue"].popleft()
+            batch["current"] = child
+            child.queued = False
+            self.run(child,task,assignment=True)
+        else:
+            parent.batch = None
+            self.dispatch(parent,"reports",token=batch["token"],reports=batch["reports"])
+
+    def child_result(self,child,kind,text):
+        parent = self.parent_session(child)
+        child.outcome = {"final":"Completed","error":"Failed","cancelled":"Cancelled"}[kind]
+        self.save(child)
+        if not parent:
+            return
+        if parent.discard_on_stop and not parent.busy:
+            self.finish_cancel(parent)
+            return
+        batch = parent.batch
+        if not batch or parent.stopping:
+            return
+        if batch["current"] is child:
+            batch["current"] = None
+        else:
+            batch["queue"] = deque(row for row in batch["queue"] if row[0] is not child)
+        batch["reports"].append(dict(agent=child.name,task=child.title,status=child.outcome,report=text[:4000]))
+        index = len(parent.messages)
+        parent.action_details[index] = text[:8000] or child.outcome
+        self.add(parent,"Studio",f"{child.name}   /   {child.outcome}")
+        self.save(parent)
+        self.next_child(parent)
+
+    def stop_batch(self,parent):
+        batch,parent.batch = parent.batch,None
+        if not batch:
+            return
+        for child,_ in batch["queue"]:
+            child.queued = False
+            self.add(child,"Studio","Parent stopped.")
+            self.child_result(child,"cancelled","Parent stopped.")
+        child = batch["current"]
+        if child and child.busy:
+            child.redirect = None
+            child.stopping = True
+            self.clear_cues(child)
+            self.dispatch(child,"cancel")
+
+    def finish_cancel(self,s):
+        if any(c.busy for c in self.children_of(s)):
+            return
+        s.discard_on_stop = False
+        self.sandbox_operation(s, "finish")
 
     def cancel(self):
         s = self.active
+        if s.queued:
+            s.queued = False
+            self.add(s,"Studio","Cancelled before starting.")
+            self.child_result(s,"cancelled","Cancelled before starting.")
+            self.render()
+            return
         if s.busy and not s.stopping:
             if not s.redirect and not s.manual_compression:
                 if not self.confirm_discard(f"Cancel {s.name}'s task?"):
@@ -1043,6 +1287,7 @@ class Studio(QWidget):
                     return
                 s.discard_on_stop = True
             s.stopping = True
+            self.stop_batch(s)
             self.clear_cues(s)
             self.render()
             self.dispatch(s, "cancel")
@@ -1117,6 +1362,11 @@ class Studio(QWidget):
             if self.deleting:
                 self.delete_failed("SDK disconnected.")
             for s in self.sessions:
+                s.batch = None
+                if s.queued:
+                    s.queued = False
+                    self.child_result(s,"error","SDK disconnected.")
+            for s in self.sessions:
                 if s.busy:
                     s.redirect = None
                     self.receive(dict(id=s.id, turn=s.turn, type="error",
@@ -1130,7 +1380,9 @@ class Studio(QWidget):
             return
         if not s or msg.get("turn") != s.turn or not s.busy:
             return
-        if kind == "ready":
+        if kind == "delegate":
+            self.delegate(s,msg)
+        elif kind == "ready":
             s.ready = True
             s.sandboxed = bool(msg.get("sandbox"))
             s.limit = msg.get("limit")
@@ -1185,6 +1437,7 @@ class Studio(QWidget):
             # A cancellation can arrive after copying and before the SDK is ready.
             if not s.sandboxed and self.sandbox_path(s).is_dir():
                 s.sandboxed = True
+            self.stop_batch(s)
             redirect, s.redirect = s.redirect, None
             if s.compressing and kind != "compacted":
                 self.footer.setText(f"{s.name} stopped compressing context.")
@@ -1200,9 +1453,9 @@ class Studio(QWidget):
             elif kind == "final":
                 self.add(s, "Cline", msg["text"])
                 prompt = next((value for role,value in reversed(s.messages) if role=="You"),"")
-                if not redirect and project_save_requested(prompt):
+                if not redirect and not s.parent_id and project_save_requested(prompt):
                     self.save_requested_summary(s,msg["text"])
-                elif not redirect:
+                elif not redirect and not s.parent_id:
                     s.learn_reply = msg["text"]
                     if msg.get("learnNow"):
                         self.learn_from_turn(s, {})
@@ -1213,11 +1466,12 @@ class Studio(QWidget):
             else:
                 self.add(s, "Studio", msg.get("text") or ("Interrupted." if redirect else "Task cancelled."))
             self.save(s)
+            if s.parent_id and not redirect and kind!="compacted":
+                self.child_result(s,kind,msg.get("text",""))
             if redirect:
                 self.run(s, redirect)
             elif s.discard_on_stop:
-                s.discard_on_stop = False
-                self.sandbox_operation(s, "finish")
+                self.finish_cancel(s)
         self.render()
 
     def compression_result(self, s, msg, changed):
@@ -1248,11 +1502,13 @@ class Studio(QWidget):
                            (approvals_only and (line.kind != "approval" or line.key in pending)))
 
     def queue_cue(self, s, kind, key, text):
-        if s.stopping or s.agent in self.roster.muted or (kind, key) in s.announced:
+        parent = self.parent_session(s)
+        voice = parent if parent and kind=="approval" else s
+        if s.stopping or voice.agent in self.roster.muted or (kind, key) in s.announced:
             return
         if any(line.sid == s.id and line.kind == kind and line.key == key for line in self.audio):
             return
-        cue = VoiceLine(s.agent, s.id, text, kind, key)
+        cue = VoiceLine(voice.agent, s.id, text, kind, key)
         if kind == "approval":
             # Jump ahead of pending reports, never interrupt the current speaker.
             index = next((i for i, line in enumerate(self.audio) if line.kind != "approval"), len(self.audio))
@@ -1303,7 +1559,7 @@ class Studio(QWidget):
         return super().eventFilter(target, event)
 
     def talk(self):
-        if self.deleting or self.file_job:
+        if self.deleting or self.file_job or not self.talk_button.isEnabled():
             return
         if self.cancel_recording:
             self.cancel_recording.set()

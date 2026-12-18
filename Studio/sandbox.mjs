@@ -44,21 +44,37 @@ async function saveBase(id, source, files) {
 }
 
 // Hash the actual copy so edits in the source during copying cannot change the baseline.
-async function scan(source, target, files, signal, prefix="") {
+async function scan(source, target, files, signal, prefix="", child=false) {
   for (const item of await readdir(source, {withFileTypes:true})) {
     signal?.throwIfAborted();
     const key = join(prefix, item.name);
     const from = join(source, item.name), to = target && join(target, item.name);
     if (skipped.test(item.name) || item.name.startsWith(".studio-merge-") || item.isSymbolicLink()) continue;
-    if (target && (!relative(data, from) || excluded.some(dir => inside(dir, from)))) continue;
+    if (target && (!relative(data, from) || excluded.some(dir => !(child && dir === root) && inside(dir, from)))) continue;
     if (item.isDirectory()) {
       if (to) await mkdir(to);
-      await scan(from, to, files, signal, key);
+      await scan(from, to, files, signal, key, child);
     } else if (item.isFile()) {
       if (to) await copyFile(from, to);
       files.set(key, await fingerprint(to || from));
     }
   }
+}
+
+async function sourceFolder(msg) {
+  if (msg.parentId) {
+    if (!/^[a-f0-9]{32}$/.test(msg.parentId) || msg.parentId === msg.id)
+      throw Error("Invalid parent.");
+    const parent = join(root,msg.parentId);
+    if (!validPath(root,parent) || !(await lstat(parent)).isDirectory())
+      throw Error("The parent sandbox is unavailable.");
+    return parent;
+  }
+  if (!isAbsolute(msg.folder)) throw Error("Choose a folder.");
+  const source = await realpath(msg.folder);
+  if (!basename(source) || !(await lstat(source)).isDirectory() || inside(root, source))
+    throw Error("Choose a project folder outside Studio's sandboxes.");
+  return source;
 }
 
 export async function workspace(msg, signal) {
@@ -72,14 +88,11 @@ export async function workspace(msg, signal) {
     if (err.code !== "ENOENT") throw err;
   }
   if (msg.sandboxed) throw Error("This chat's sandbox is missing. Restore it or start a new session.");
-  if (!isAbsolute(msg.folder)) throw Error("Choose a folder.");
-  const source = await realpath(msg.folder);
-  if (!basename(source) || !(await lstat(source)).isDirectory() || inside(root, source))
-    throw Error("Choose a project folder outside Studio's sandboxes.");
+  const source = await sourceFolder(msg);
   const tmp = await mkdtemp(join(root, ".preparing-"+msg.id+"-"));
   try {
     const files = new Map();
-    await scan(source, tmp, files, signal);
+    await scan(source, tmp, files, signal, "", Boolean(msg.parentId));
     signal.throwIfAborted();
     await saveBase(msg.id, source, files);
     await rename(tmp, dest);
@@ -105,9 +118,7 @@ async function fileHash(dir, key) {
 
 async function changes(msg) {
   const copy = await workspace({...msg, sandboxed:true});
-  const source = await realpath(msg.folder);
-  if (!basename(source) || inside(root, source) || !(await lstat(source)).isDirectory())
-    throw Error("The original project folder is unavailable.");
+  const source = await sourceFolder(msg);
   await ensureDirectory(records);
   const record = join(records, msg.id+".json");
   let base;
@@ -128,7 +139,7 @@ async function changes(msg) {
     const parts = key.split(/[\\/]/);
     const target = join(source,key);
     if (isAbsolute(key) || parts.some(p => !p || p === ".." || p === "." || skipped.test(p) || /[. ]$|:/.test(p))
-        || !inside(source,target) || excluded.some(dir => inside(dir,target))
+        || !inside(source,target) || excluded.some(dir => !(msg.parentId && dir === root) && inside(dir,target))
         || (inside(data,target) && !inside(data,source)))
       throw Error("Cannot merge protected path: "+key);
     let kind = after === null ? "Delete" : before === null ? "Add" : "Update";

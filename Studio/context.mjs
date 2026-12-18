@@ -3,19 +3,30 @@ import {createContextCompactionPrepareTurn, createSessionCompactionState,
 
 const baseUrl = "http://127.0.0.1:11434";
 
-export async function modelConfig(modelId) {
-  // Match the pinned SDK's Ollama default unless the model has a smaller limit
-  // or explicitly sets num_ctx in its Modelfile.
-  let contextWindow = 32768;
+function automaticWindow(modelId, info, vram) {
+  const configured = Number(info.parameters?.match(/^num_ctx\s+(\d+)/m)?.[1]);
+  if (Number.isSafeInteger(configured) && configured > 0) return configured;
+  // Approximate budgets for local quantized models, not a VRAM fit guarantee.
+  const billions = Number(info.model_info?.["general.parameter_count"]) / 1e9;
+  const gemma = /^(?:.*\/)?gemma4:12b(?:$|[-_])/i.test(modelId);
+  if (vram > 0 && vram < 7500) return 8192;
+  if ((vram > 0 && vram < 12000) || billions > (vram ? vram/1024 : 16)) return 16384;
+  if (gemma || (vram >= 15000 && billions <= 12)) return 65536;
+  return 32768;
+}
+
+export async function modelConfig(modelId, {context, vram, parentId}={}) {
+  let info = {};
   try {
     const res = await fetch(baseUrl+"/api/show", {method:"POST", signal:AbortSignal.timeout(2000),
       headers:{"Content-Type":"application/json"}, body:JSON.stringify({model:modelId})});
-    const info = await res.json();
-    const configured = Number(info.parameters?.match(/^num_ctx\s+(\d+)/m)?.[1]);
-    const max = Number(info.model_info?.[info.model_info?.["general.architecture"]+".context_length"]);
-    if (Number.isSafeInteger(configured) && configured > 0) contextWindow = configured;
-    if (Number.isSafeInteger(max) && max > 0) contextWindow = Math.min(max,contextWindow);
+    if (res.ok) info = await res.json() || {};
   } catch { /* Local metadata may be unavailable. */ }
+  const max = Number(info.model_info?.[info.model_info?.["general.architecture"]+".context_length"]);
+  let contextWindow = [8192,16384,32768,65536,131072].includes(context)
+    ? context : automaticWindow(modelId,info,vram);
+  if (Number.isSafeInteger(max) && max > 0) contextWindow = Math.min(max,contextWindow);
+  if (parentId) contextWindow = Math.min(contextWindow,16384);
   const knownModels = {[modelId]:{contextWindow}};
   const provider = {providerId:"ollama", modelId, baseUrl, knownModels};
   return {...provider, compaction:{enabled:true, strategy:"agentic",

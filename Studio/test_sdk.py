@@ -155,7 +155,7 @@ class SDK(unittest.TestCase):
 
     def test_discovered_tools_match_the_model_request(self):
         a = uuid.uuid4().hex
-        self.send(a, prompt="list offered tools",allowShell=True)
+        self.send(a, prompt="list offered tools",allowShell=True,delegate=True)
         self.take("ready", a)
         names = json.loads(self.take("final",a)["text"])
         catalog = self.online.get("tools", {})
@@ -164,7 +164,8 @@ class SDK(unittest.TestCase):
         self.assertIn("web_search", names)
         self.assertIn("sandbox_command",names)
         self.assertIn("run_commands",names)
-        self.send(a,prompt="list offered tools",turn=2,allowShell=True,disabled=["sandbox_command"])
+        self.assertIn("delegate_tasks",names)
+        self.send(a,prompt="list offered tools",turn=2,allowShell=True,delegate=True,disabled=["sandbox_command"])
         self.assertEqual(json.loads(self.take("final",a)["text"]),sorted(set(names)-{"sandbox_command"}))
         self.assertNotIn("spawn_agent", names)
         self.assertTrue(catalog["editor"]["description"])
@@ -299,6 +300,68 @@ class SDK(unittest.TestCase):
             if turn in (1, 4):
                 self.take("ready", a)
             self.assertEqual(self.take("final", a)["text"], f"Memory matches {int(remember)}")
+
+    def test_context_policy_applies_to_ollama_and_meter(self):
+        for model,override,vram,expected in [
+                ("gemma4:12b",0,16380,65536), ("gemma4:12b",0,8192,16384),
+                ("gemma4:12b",131072,16380,131072), ("large",0,16380,16384),
+                ("limited",65536,16380,12288)]:
+            a = uuid.uuid4().hex
+            self.send(a, model=model, context=override, vram=vram, prompt="window probe")
+            self.assertEqual(self.take("ready",a)["limit"],expected)
+            self.assertEqual(self.take("final",a)["text"],str(expected))
+
+    def test_early_compression_before_next_turn(self):
+        a = uuid.uuid4().hex
+        for turn in range(1,5):
+            self.send(a,prompt="Details to summarize. "*80,turn=turn)
+            if turn==1:
+                self.take("ready",a)
+            self.take("final",a)
+        self.send(a,prompt="check compressed context",turn=5,used=26300,resume=True)
+        self.assertEqual(self.take("compression",a)["phase"],"started")
+        self.assertEqual(self.take("compression",a)["phase"],"completed")
+        self.assertIn("Compressed context found",self.take("final",a)["text"])
+
+    def test_delegation_is_opt_in_and_cancel_releases_the_parent(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="list offered tools",allowShell=True)
+        self.take("ready",a)
+        self.assertNotIn("delegate_tasks",json.loads(self.take("final",a)["text"]))
+        self.send(a,turn=2,prompt="delegate example",delegate=True)
+        req = self.take("approval",a)
+        self.assertEqual(req["tool"],"delegate_tasks")
+        self.send(a,"answer",turn=2,token=req["token"],approve=True)
+        self.take("delegate",a)
+        self.send(a,"cancel",turn=2)
+        self.take("cancelled",a)
+
+    def test_child_copies_parent_and_merges_only_to_parent(self):
+        parent,child = uuid.uuid4().hex,uuid.uuid4().hex
+        self.send(parent,model="gemma4:12b")
+        source = Path(self.take("ready",parent)["sandbox"])
+        self.take("final",parent)
+        (source/"first.txt").write_text("initial")
+        self.send(child,parentId=parent,model="gemma4:12b",prompt="list offered tools",
+                  delegate=True,allowShell=True)
+        ready = self.take("ready",child)
+        self.assertEqual(ready["limit"],16384)
+        tools = json.loads(self.take("final",child)["text"])
+        self.assertFalse({"delegate_tasks","run_commands"} & set(tools))
+        copy = Path(ready["sandbox"])
+        self.assertEqual((copy/"first.txt").read_text(),"initial")
+        (copy/"first.txt").write_text("edit")
+        (source/"first.txt").write_text("parent edit")
+        (copy/"second.txt").write_text("new")
+        self.send(child,"review",parentId=parent)
+        result = self.take("reviewed",child)
+        self.assertEqual(result["files"][0]["kind"],"Conflict")
+        self.send(child,"merge",parentId=parent,paths=["second.txt"],token=result["token"])
+        self.take("merged",child)
+        self.assertEqual((source/"second.txt").read_text(),"new")
+        self.assertFalse((self.base/"second.txt").exists())
+        self.send(child,"review")
+        self.take("sandbox_error",child)
 
     def test_model_specific_window(self):
         a = uuid.uuid4().hex

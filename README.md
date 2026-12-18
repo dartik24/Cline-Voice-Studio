@@ -123,6 +123,8 @@ Studio starts the Cline worker, loads Whisper and checks Ollama at `127.0.0.1:11
 | Send a typed message | **Enter** sends. **Shift+Enter** adds a line. |
 | Switch agents | Click an orbiting shape. Hover to see its status. |
 | Create another agent | Click **+ Agent**, select its shape and choose a working folder. |
+| Delegate work | In **Act**, enable **Delegate tasks** in **Tools and approvals**. Ask the parent to give up to three independent tasks to children. [Review the workflow](docs/studio.md#delegating-work). |
+| Choose a context window | Before starting a chat, select **Auto** or **8K** through **128K** beside **Context**. Studio remembers your choice for each model. |
 | Choose tools and approvals | Select an agent and open **Tools and approvals** to change global, agent and chat settings. [See the panel](docs/studio.md#agent-tools). |
 | Inspect an action | Click the triangle beside a command, edit or other tool action in the chat. [See an example](docs/studio.md#inspecting-actions). |
 | Limit local commands | Enable **Sandbox commands** and leave **Global commands** disabled. [Web lookups are separate](docs/studio.md#sandbox-and-global-commands). |

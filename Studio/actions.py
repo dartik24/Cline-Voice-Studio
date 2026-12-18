@@ -4,6 +4,7 @@ import re
 
 
 COMPLETED = {
+    "delegate_tasks":"Collected child reports",
     "editor":"Edited file", "apply_patch":"Applied patch", "read_files":"Read files",
     "search_codebase":"Searched code", "run_commands":"Ran global command",
     "sandbox_command":"Ran sandbox command", "web_search":"Searched the web",

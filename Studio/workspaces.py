@@ -57,7 +57,8 @@ class MergeReview(QDialog):
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(12)
         layout.addWidget(QLabel(f"{session.name}   /   Merge changes", objectName="heading"))
-        destination = QLabel("Original folder  ·  " + result["source"])
+        target = f"Agent {session.parent_agent:02} sandbox" if session.parent_id else "Original folder"
+        destination = QLabel(target+"  /  "+result["source"])
         destination.setTextFormat(Qt.PlainText)
         destination.setWordWrap(True)
         destination.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -74,7 +75,7 @@ class MergeReview(QDialog):
             else:
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Unchecked if kind == "Delete" else Qt.Checked)
-        note = QLabel("Selected files will change in the original folder. Check a deletion to include it. "
+        note = QLabel("Selected files will change in the destination above. Check a deletion to include it. "
                       "Conflicts are blocked. Compare those files manually before ending the task.",
                       objectName="warning")
         note.setWordWrap(True)

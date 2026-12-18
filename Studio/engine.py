@@ -14,7 +14,7 @@ from PyQt5.QtCore import QObject, pyqtSignal
 
 APP = Path(__file__).resolve().parent
 DATA = Path(os.environ["LOCALAPPDATA"]) / "ClineVoiceStudio"
-DEFAULT_MODEL = "gemma4-12b-32k:latest"
+DEFAULT_MODEL = "gemma4:12b"
 
 
 class Runtime(QObject):
@@ -83,6 +83,11 @@ def write_json(path, data):
 class Session:
     def __init__(self, folder="", model=DEFAULT_MODEL, agent=1):
         self.agent = agent
+        self.parent_id = None
+        self.parent_agent = None
+        self.batch = None
+        self.queued = False
+        self.outcome = ""
         self.legacy = False
         self.auto_approve = {}
         self.id = uuid.uuid4().hex
@@ -125,6 +130,10 @@ class Session:
     def status(self):
         if self.stopping:
             return "Stopping"
+        if self.queued:
+            return "Queued"
+        if self.batch:
+            return "Waiting for children"
         if self.compressing:
             return "Compressing"
         if self.requests:
@@ -135,17 +144,19 @@ class Session:
             return "Thinking"
         if self.busy:
             return "Using tools"
+        if self.parent_id:
+            return self.outcome or ("Ready" if self.sandboxed else "Archived")
         return "New reply" if self.unread else "Ready"
 
     @property
     def title(self):
         return next((" ".join(text.split())[:70] for role, text in self.messages
-                     if role == "You"), "New session")
+                     if role in ("You","Assignment")), "New session")
 
     def save(self, folder):
         data = {key: getattr(self, key) for key in ("id", "agent", "legacy", "folder", "model", "mode",
                                                     "messages", "action_details", "ready", "turn", "sandboxed",
-                                                    "used", "limit", "estimated")}
+                                                    "used", "limit", "estimated", "parent_id", "parent_agent", "outcome")}
         data["updated"] = time.time()
         path = folder/(self.id + ".json")
         write_json(path, data)
@@ -161,6 +172,13 @@ class Session:
         if session.agent is not None and (type(session.agent) is not int or session.agent < 1):
             raise ValueError("Invalid agent number")
         session.id = path.stem
+        if data.get("parent_id") is not None:
+            parent = data["parent_id"]
+            if not isinstance(parent,str) or uuid.UUID(parent).hex != parent or parent == session.id:
+                raise ValueError("Invalid parent session.")
+            session.parent_id = parent
+            session.parent_agent = int(data["parent_agent"])
+            session.outcome = data.get("outcome","")
         session.messages = data["messages"]
         if not isinstance(session.messages, list) or not all(
                 isinstance(row, list) and len(row) == 2 and all(isinstance(v, str) for v in row)
@@ -196,12 +214,16 @@ class Roster:
     """Remember empty agents and legacy assignments without modifying old transcripts."""
     def __init__(self, path, records):
         self.path = path
+        self.contexts = {}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             numbers = data["agents"]
             prior = data["legacy"]
             muted = data.get("muted", [])
             tools = data.get("tools", {})
+            contexts = data.get("contexts")
+            if isinstance(contexts,dict):
+                self.contexts = {k:v for k,v in contexts.items() if v in (8192,16384,32768,65536,131072)}
             split = data.get("splitCommands") is True
             unrestricted = data.get("unrestricted", [])
             if (not isinstance(numbers, list) or not isinstance(prior, dict)
@@ -252,5 +274,6 @@ class Roster:
     def save(self):
         write_json(self.path, {"agents": sorted(self.numbers), "legacy": self.legacy,
                                "splitCommands": True,
+                               "contexts":self.contexts,
                                "muted": sorted(self.muted & self.numbers),
                                "tools": {str(n):v for n,v in self.tools.items() if n in self.numbers and v}})

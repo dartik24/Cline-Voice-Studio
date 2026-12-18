@@ -17,6 +17,7 @@ TOOLS = {
     "fetch_web_content": "Fetch web content",
     "sandbox_command": "Sandbox commands",
     "run_commands": "Global commands",
+    "delegate_tasks": "Delegate tasks",
 }
 READ_ONLY = {"read_files", "read_pdf", "read_document", "read_spreadsheet", "search_codebase", "web_search"}
 
@@ -38,7 +39,7 @@ def allowed(session, defaults, settings=None):
 
 
 def tool_enabled(tool,settings):
-    return settings.get(tool,"off" if tool=="run_commands" else "inherit") != "off"
+    return settings.get(tool,"off" if tool in ("run_commands","delegate_tasks") else "inherit") != "off"
 
 
 def auto_approved(tool,settings,overrides,defaults):
@@ -183,7 +184,7 @@ class AgentTools(QDialog):
                 continue
             if row.agent.currentIndex():
                 settings[tool] = "auto" if row.agent.currentIndex()==2 else "ask"
-            elif tool == "run_commands":
+            elif tool in ("run_commands","delegate_tasks"):
                 settings[tool] = "inherit"
             if row.chat.currentIndex():
                 overrides[tool] = row.chat.currentIndex()==2
