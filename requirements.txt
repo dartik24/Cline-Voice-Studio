@@ -1,0 +1,10 @@
+# Windows x64, CPython 3.11. Shared by Studio and the optional VS Code Avatar.
+PyQt5==5.15.10
+numpy==1.26.4
+sounddevice==0.4.6
+webrtcvad-wheels==2.0.11.post1
+faster-whisper==1.2.1
+pywin32==312
+gTTS==2.5.4
+requests==2.34.2
+mcp==1.30.0
