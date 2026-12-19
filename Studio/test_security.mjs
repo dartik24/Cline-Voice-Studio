@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {join} from "node:path";
-import {mkdtemp,mkdir,writeFile,readdir,rm,truncate} from "node:fs/promises";
+import {mkdtemp,mkdir,writeFile,readdir,realpath,rm,truncate} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import fs from "node:fs";
 import {syncBuiltinESMExports} from "node:module";
 
 const root = process.cwd();
-const data = await mkdtemp(join(tmpdir(),"studio-scan-"));
+// Windows runners can supply TEMP as an 8.3 alias. Expand only the test
+// parent so the sandbox's own link checks still see the original paths.
+const data = await mkdtemp(join(await realpath(tmpdir()),"studio-scan-"));
 test.after(()=>rm(data,{recursive:true,force:true}));
 process.env.CLINE_DIR = join(data,"state","sdk");
 const {withinWorkspace,workspace,review} = await import("./sandbox.mjs");

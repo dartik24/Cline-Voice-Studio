@@ -46,7 +46,7 @@ class Desktop(unittest.TestCase):
         self.enterContext(patch.dict(os.environ,OLLAMA_HOST="localhost:11500"))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.base = Path(temp.name)
+        self.base = Path(temp.name).resolve()  # Expand Windows TEMP short names.
         self.win = studio.Studio(self.base, FakeRuntime, Silent, discover=False)
         self.addCleanup(self.close_window)
         self.win.setAttribute(Qt.WA_DontShowOnScreen, True)

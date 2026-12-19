@@ -17,7 +17,7 @@ For local use, choose an installed Ollama model and leave web tools off. Approve
 
 ## Install on Windows
 
-Start with **64-bit Windows 11 or Windows 10 22H2** and an internet connection for the initial downloads. You'll need a microphone for voice input and speakers or headphones for playback. You can also type. Studio runs without a browser, VS Code, Cline Desktop, WhisperWriter or a paid API key.
+Start with **64-bit Windows 11 or Windows 10 22H2** and an internet connection for the initial downloads. You'll need a microphone for voice input and speakers or headphones for playback. You can also type. Studio runs without a browser, VS Code, Cline Desktop or a paid API key.
 
 ### 1. Install the prerequisites
 
@@ -30,6 +30,7 @@ Open **Start**, search for **PowerShell**, and launch it as your regular Windows
 | [Node.js](https://nodejs.org/en/download) | Select **24.x**, **Windows**, **x64** and **Installer (.msi)**. Keep npm and the PATH option enabled. Setup requires Node 24 or later. |
 | [Ollama for Windows](https://ollama.com/download/windows) | Run the installer and open Ollama from Start. It provides the local model service. |
 | [FFmpeg for Windows](https://www.gyan.dev/ffmpeg/builds/) | Install a build that includes **ffplay.exe**. Follow the instructions below. |
+| [WhisperWriter](#install-whisperwriter-for-a-split-setup) | **Required for the WhisperWriter split setup only.** For a standard installation, `Setup.cmd` installs Faster Whisper and the speech detector directly. |
 
 For FFmpeg, the easiest option is to use Windows Package Manager in PowerShell.
 
@@ -85,6 +86,26 @@ From the project folder, run the setup script once.
 Setup creates a local `.venv`, checks Python wheels against [requirements.lock](requirements.lock) and installs the locked Cline SDK dependencies. It downloads a pinned revision of Whisper's English `small.en` model into your user cache. Setup and the offline transcription process both verify the four model files by SHA-256 before use. Setup also verifies the [Piper US English Lessac voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) (about 63 MB) under `models\piper`. You don't need to activate the virtual environment manually. Windows speech takes over if Piper is unavailable.
 
 Wait for **Dependencies ready. Open Start Studio.cmd.** If setup reports an error, see [Troubleshooting](#troubleshooting). The Ollama model is a separate download.
+
+#### Install WhisperWriter for a split setup
+
+For a standard installation, skip to step 5. If you want Studio to use [WhisperWriter's Python environment](https://github.com/savbell/whisper-writer#installation), complete step 4 first. Studio still uses its own `.venv` for speech output and document tools.
+
+From the Studio project folder, run these PowerShell commands to install WhisperWriter in a separate folder. Skip this block if you already have a working WhisperWriter installation.
+
+```powershell
+git clone https://github.com/savbell/whisper-writer.git ..\Whisper\whisper-writer
+py -3.11 -m venv ..\Whisper\whisper-writer\venv
+..\Whisper\whisper-writer\venv\Scripts\python.exe -m pip install -r ..\Whisper\whisper-writer\requirements.txt
+```
+
+Select that interpreter for Studio in the same PowerShell window. Adjust the path if you installed WhisperWriter elsewhere.
+
+```powershell
+$env:WHISPER_PYTHON = (Resolve-Path ..\Whisper\whisper-writer\venv\Scripts\python.exe).Path
+```
+
+Continue with step 5 and launch Studio from this window. Set the variable again in a new window, or create the desktop shortcut while it is set. Leave WhisperWriter's separate dictation app closed while Studio handles microphone input.
 
 ### 5. Choose a local model
 
