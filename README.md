@@ -221,4 +221,4 @@ This independent project uses the Cline SDK. Studio keeps its own sessions and d
 
 ## License
 
-All rights reserved. See [LICENSE](LICENSE). Third-party components and models retain their own licenses.
+Cline Voice Studio is licensed under the [MIT License](LICENSE). Third-party components and models retain their own licenses.
