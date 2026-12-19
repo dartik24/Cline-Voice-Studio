@@ -197,6 +197,14 @@ Studio starts the Cline worker and loads the cached Whisper model in the backgro
 
 The Studio SDK host uses local mode with no telemetry service configured. Approved tools can still access the network.
 
+### Voice input recovery
+
+Studio keeps microphone capture and speech detection in the desktop app. A separate local Python process loads Whisper once and transcribes each recording. Studio sends audio through a private process pipe and keeps the model loaded between turns. It writes no audio files for transcription. The resulting text follows the usual chat history and memory settings.
+
+If Whisper fails to load, exits unexpectedly or times out, Studio shows a message below the chat. You can keep typing and listening to replies. Press **Talk** or **Space** with an empty composer and repeat your request to retry. Studio starts a new speech process when needed. A failed or cancelled recording is discarded and never sent as an agent request.
+
+If the message mentions `small.en`, merge any work you want to keep, close Studio and run `.\Setup.cmd` from the project folder. The `--no-model` option skips the voice model downloads. Existing installations with a `WHISPER_PYTHON` override should also check that the selected interpreter has the Whisper dependencies installed.
+
 ## Development and troubleshooting
 
 - **Python environment** - A fresh setup uses a single `.venv` at the repository root. Existing installations with a separate WhisperWriter environment can still set `WHISPER_PYTHON` to its `python.exe` and use the root `.venv` for speech. The launchers also recognize the older adjacent WhisperWriter layout. Use a separate checkout if the existing environment is incompatible.

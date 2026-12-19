@@ -103,7 +103,7 @@ Double-click **Start Studio.cmd** in File Explorer, or run the following command
 & ".\Start Studio.cmd"
 ```
 
-Studio starts the Cline worker, loads Whisper and checks Ollama at `127.0.0.1:11434`. If Ollama isn't running, Studio starts it in the background. Wait for **Send** to become available and choose your installed model from the **Ollama** menu.
+Studio starts the Cline worker, loads Whisper in a separate local process and checks Ollama at `127.0.0.1:11434`. If Ollama isn't running, Studio starts it in the background. Wait for **Send** to become available and choose your installed model from the **Ollama** menu. You can type while Whisper is loading.
 
 **Optional desktop shortcut.** From the project folder, run `.\scripts\New-Shortcut.ps1`. The shortcut opens Studio without a console. To refresh an existing shortcut for this checkout after an icon update, run `.\scripts\New-Shortcut.ps1 -Refresh`. If your PowerShell policy blocks the script, you can keep using **Start Studio.cmd**. If you move the project, rename the old shortcut and run the script again.
 
@@ -171,7 +171,8 @@ Open **Memory** to manage local notes. With automatic learning enabled, the sele
 | The agent replies but cannot use tools | Choose a tool-capable model. Start a **New session** to change the model or folder for an existing conversation. |
 | Send is disabled after attaching a file | Wait for extraction or the vision check. Read the message below the input. Click the filename to remove an unreadable file or an unsupported image. |
 | A child cannot find an attached file by path | Ask about the shared content by filename. To let a child edit a file, put it in the parent's working copy before creating that child. |
-| Voice input fails | Check the default recording device and desktop microphone permission. Run `.\Setup.cmd` as the same Windows user who launches Studio to cache Whisper. |
+| Voice input fails | Check the default recording device and desktop microphone permission. If Whisper stopped, press **Talk** and record again. Typed chat and spoken replies remain available. If Studio reports that it could not load `small.en`, close Studio and run `.\Setup.cmd` as the same Windows user. |
+| An older checkout closes during Whisper startup | Close Studio and run `git pull --ff-only` from the project folder on `main`. Reopen **Start Studio.cmd**. The isolated [speech process](docs/studio.md#voice-input-recovery) uses the existing Python environment and cached model. |
 | There is no spoken output | Enable **Read replies** for the selected agent, verify `ffplay -version` and check the Windows output device. Run `.\.venv\Scripts\python.exe scripts\install_voice.py` to retry the Piper model download. Short cues and fallback playback use a Windows SAPI voice. |
 | The shortcut closes immediately | Launch `& ".\Start Studio.cmd"` in PowerShell to see any startup errors. |
 

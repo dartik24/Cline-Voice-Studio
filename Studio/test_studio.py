@@ -1194,16 +1194,99 @@ class Desktop(unittest.TestCase):
         self.assertEqual(w.active.model, "custom")
 
     def test_warm_start_does_not_record_or_run_a_task(self):
-        from threading import Event
-        ready = Event()
         w = self.win
         w.runtime.start = Mock()
-        with patch.object(studio, "load_whisper", side_effect=ready.set), patch.object(studio, "capture") as mic:
+        with patch.object(w.whisper, "start") as ready, patch.object(studio, "capture") as mic:
             w.warm_start()
-            self.assertTrue(ready.wait(2))
+            ready.assert_called_once()
             mic.assert_not_called()
             self.assertFalse(w.runtime.messages)
             w.runtime.start.assert_called_once()
+
+    def simulated_whisper(self, load="pass", decode="return 'test phrase'"):
+        # Exercise the production pipe protocol and worker loop without a model.
+        worker = self.base/"simulate.py"
+        worker.write_text(
+            "import os, sys, time\n"
+            f"sys.path.insert(0,{str(studio.APP.parent/'Avatar')!r})\n"
+            "import conversation, whisper_worker\n"
+            f"def load():\n    {load}\n"
+            "def decode(samples):\n"
+            "    assert samples.dtype.name == 'float32' and samples[0] == 0.5\n"
+            f"    {decode}\n"
+            "conversation.load_whisper=load\nconversation.decode=decode\n"
+            "whisper_worker.main()\n",encoding="utf8")
+        self.win.whisper.script = worker
+
+    def speak_sample(self):
+        with patch.object(studio,"capture",return_value=bytes((0,64))*48000) as mic:
+            self.win.talk()
+            self.wait(lambda:mic.called)
+            self.assertTrue(mic.call_args.kwargs["raw_audio"])
+
+    def test_voice_worker_reuse_and_shutdown(self):
+        w = self.win
+        self.simulated_whisper()
+        w.whisper.start()
+        self.wait(lambda:w.whisper.ready)
+        worker = w.whisper.process
+        self.assertNotEqual(worker.processId(),os.getpid())
+        w.entry.setPlainText("Draft")
+        for count in (1,2):
+            self.speak_sample()
+            self.wait(lambda:not w.recording)
+            self.assertEqual(w.entry.toPlainText().count("test phrase"),count)
+            self.assertIs(worker,w.whisper.process)
+        w.close()
+        self.assertIsNone(w.whisper.process)
+
+    def test_whisper_crash_keeps_chat_alive_and_retries(self):
+        w = self.win
+        self.simulated_whisper(load="os._exit(17)")
+        w.runtime.start = Mock()
+        w.warm_start()
+        self.wait(lambda:"Whisper" in w.footer.text() and "retry" in w.footer.text().lower())
+        self.assertTrue(w.send_button.isEnabled())
+        self.assertTrue(w.isVisible())
+        self.simulated_whisper(decode="os._exit(18)")
+        self.speak_sample()
+        self.wait(lambda:not w.recording)
+        self.assertFalse(w.runtime.messages)
+        self.assertIn("Whisper",w.footer.text())
+        self.simulated_whisper()
+        self.speak_sample()
+        self.wait(lambda:not w.recording)
+        self.assertEqual(w.runtime.messages[-1]["prompt"],"test phrase")
+
+    def test_shortcut_whisper_process_and_missing_model(self):
+        w = self.win
+        pythonw = Path(studio.sys.executable).with_name("pythonw.exe")
+        self.simulated_whisper(load="raise FileNotFoundError()")
+        with patch.object(studio.sys,"executable",str(pythonw)):
+            w.whisper.start()
+            self.wait(lambda:"small.en" in w.footer.text())
+            self.assertIsNone(w.whisper.process)
+            self.assertTrue(w.send_button.isEnabled())
+            self.simulated_whisper()
+            self.speak_sample()
+            self.wait(lambda:not w.recording)
+            self.assertEqual(w.runtime.messages[-1]["prompt"],"test phrase")
+
+    def test_whisper_cancellation_and_timeout(self):
+        w = self.win
+        self.simulated_whisper(decode="time.sleep(60)")
+        self.speak_sample()
+        self.wait(lambda:w.whisper.pending and w.whisper.ready)
+        w.talk()
+        self.wait(lambda:not w.recording)
+        self.assertFalse(w.runtime.messages)
+        self.speak_sample()
+        self.wait(lambda:w.whisper.pending and w.whisper.ready)
+        w.whisper.timer.start(50)
+        self.wait(lambda:not w.recording)
+        self.assertIn("timed out",w.footer.text())
+        self.assertIsNone(w.whisper.process)
+        self.assertFalse(w.runtime.messages)
 
     def test_spoken_prose_keeps_details_without_markup(self):
         raw = ("## **Update**\n- The odds are 3/4, or 75%.\n"
@@ -1283,7 +1366,9 @@ class Desktop(unittest.TestCase):
             self.assertEqual(stream.read.call_count, 45)
             stream.read.reset_mock()
             vad.return_value.is_speech.side_effect = [True]*4 + [False]*18
-            conversation.capture(Event(), Mock(), Mock(), silence_frames=18)
+            with patch.object(conversation,"decode",side_effect=AssertionError("in-process decode")):
+                audio = conversation.capture(Event(), Mock(), Mock(), silence_frames=18, raw_audio=True)
+            self.assertEqual(audio,bytes(27*960))
             self.assertEqual(stream.read.call_count, 27)
 
     def test_read_replies_per_agent_queue_and_restart(self):

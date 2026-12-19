@@ -27,11 +27,12 @@ from memory import Memory, command, project_save_requested, project_summary
 from memory_dialog import MemoryDialog
 from actions import COMPLETED, describe
 from attachments import FILTER, MAX_FILES, picture, prepare_file
+from transcription import Whisper
 
 # Reuse the working audio stack without starting the VS Code client.
 sys.path.insert(0, str(APP.parent/"Avatar"))
 from spoken import speech_text
-from conversation import capture, load_whisper
+from conversation import capture
 from orbit import Orbit, accent
 from services import Speech
 
@@ -69,14 +70,6 @@ UPDATES = {
     "command": ("ran a command", "command failed"),
     "web": ("checked the web", "web request failed"),
 }
-
-
-def warm_whisper():
-    try:
-        load_whisper()
-    except Exception:
-        # First capture retries the load and reports any error in the window.
-        pass
 
 
 class Composer(QPlainTextEdit):
@@ -118,7 +111,7 @@ def label(text, name=""):
 
 class Studio(QWidget):
     gpu_reading = pyqtSignal(int,int)
-    recorded = pyqtSignal(str, str)
+    recorded = pyqtSignal(object, str)
     volume = pyqtSignal(float)
     decoding = pyqtSignal()
     detected = pyqtSignal(object)
@@ -162,6 +155,9 @@ class Studio(QWidget):
         self.hover_index = -1
         self.vram = 0
         self.build()
+        self.whisper = Whisper(self)
+        self.whisper.completed.connect(self.finish_recording)
+        self.whisper.unavailable.connect(self.footer.setText)
         self.recorded.connect(self.finish_recording)
         self.volume.connect(lambda n: setattr(self.orb, "level", n))
         self.decoding.connect(self.begin_decode)
@@ -212,7 +208,7 @@ class Studio(QWidget):
             self.runtime.start()
         except OSError:
             pass  # The normal send path retries and reports the error.
-        threading.Thread(target=warm_whisper, daemon=True).start()
+        self.whisper.start()
 
     @property
     def active(self):
@@ -1821,6 +1817,9 @@ class Studio(QWidget):
             return
         if self.cancel_recording:
             self.cancel_recording.set()
+            if self.whisper.pending:
+                self.whisper.stop()
+                self.finish_recording("","")
             return
         if self.active.stopping:
             return
@@ -1831,9 +1830,9 @@ class Studio(QWidget):
 
     def record(self, cancel):
         try:
-            text = capture(cancel, self.volume.emit, self.decoding.emit,
-                           lambda: self.detected.emit(cancel), silence_frames=18)
-            self.recorded.emit(text, "")
+            audio = capture(cancel, self.volume.emit, self.decoding.emit,
+                            lambda: self.detected.emit(cancel), silence_frames=18, raw_audio=True)
+            self.recorded.emit(audio, "")
         except Exception as exc:
             self.recorded.emit("", str(exc))
 
@@ -1849,6 +1848,9 @@ class Studio(QWidget):
 
     def finish_recording(self, text, error):
         send = (self.recording is self.active and not self.cancel_recording.is_set())
+        if send and isinstance(text,bytes):
+            self.whisper.transcribe(text)
+            return
         self.recording = self.cancel_recording = None
         self.transcribing = False
         self.render()
@@ -1884,6 +1886,7 @@ class Studio(QWidget):
                 return
         if self.cancel_recording:
             self.cancel_recording.set()
+        self.whisper.stop()
         self.stop_audio()
         self.memory_timer.stop()
         failures = []

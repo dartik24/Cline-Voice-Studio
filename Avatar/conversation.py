@@ -159,7 +159,7 @@ class Conversation:
         return state
 
 
-def capture(stop, level, transcribing, on_speech=None, *, silence_frames=30):
+def capture(stop, level, transcribing, on_speech=None, *, silence_frames=30, raw_audio=False):
     """Use the same frame duration, speech detector and silence interval as WhisperWriter."""
     import numpy as np
     import sounddevice as sd
@@ -194,7 +194,13 @@ def capture(stop, level, transcribing, on_speech=None, *, silence_frames=30):
     if stop.is_set() or not audio:
         return ""
     transcribing()
-    return decode(np.frombuffer(b"".join(audio), dtype=np.int16).astype("float32") / 32768)
+    pcm = b"".join(audio)
+    return pcm if raw_audio else decode_pcm(pcm)
+
+
+def decode_pcm(pcm):
+    import numpy as np
+    return decode(np.frombuffer(pcm, dtype=np.int16).astype("float32") / 32768)
 
 
 _model = None
