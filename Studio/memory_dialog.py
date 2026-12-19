@@ -32,8 +32,9 @@ class MemoryDialog(QDialog):
         self.enabled.toggled.connect(self.sharing.setEnabled)
         self.sharing.toggled.connect(lambda v: self.settings(sharing=v))
         self.auto = QCheckBox("Learn from chat")
-        self.auto.setToolTip("Save project details from your messages and facts from final replies. "
-                             "Deleting the chat removes its automatic notes.")
+        self.auto.setToolTip("Use the local model to summarize the goal and outcome of each exchange "
+                             "in one or two sentences. Also track project facts, edits and merges. "
+                             "Deleting a chat clears its automatic notes.")
         self.enabled.setChecked(self.store.setting("enabled"))
         self.auto.setChecked(self.store.setting("automatic"))
         self.auto.setEnabled(self.enabled.isChecked())

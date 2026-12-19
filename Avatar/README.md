@@ -1,6 +1,6 @@
 # Cline Avatar
 
-This optional client connects to the Cline extension in VS Code. For the standalone multi-agent app, see [Cline Voice Studio](../README.md).
+This optional client connects to a live Cline task in VS Code. For the standalone app with [chat attachments](../docs/studio.md#chat-attachments), [child agents](../docs/studio.md#delegating-work) and reviewed sandbox merges, follow the [Cline Voice Studio setup](../README.md#install-on-windows) and launch **Start Studio.cmd**. Studio works without the VS Code bridge.
 
 ## Install the VS Code bridge
 

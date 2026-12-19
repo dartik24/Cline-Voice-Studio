@@ -1,15 +1,19 @@
 # Cline Voice Studio
 
-Cline Voice Studio is a native Windows app for giving coding tasks to Cline agents by voice or keyboard. Whisper transcribes your speech, Ollama runs the model locally, and the Cline SDK handles tool requests. Each animated shape represents an agent with its own workspace, conversation and approvals. You can listen to one agent while typing to another.
+Cline Voice Studio is a native Windows app for giving coding tasks to Cline agents by voice or keyboard. You can attach a design or a document, ask a parent agent to split up the work, and review each agent's changes before merging them into your project.
 
-![Studio showing one agent thinking, another speaking and a third waiting for approval](docs/studio.png)
+Whisper transcribes speech, Ollama serves the selected model, the Cline SDK handles tool calls, and Piper reads replies aloud. Each animated shape represents a separate conversation and workspace. You can listen to one agent while typing to another.
 
-*Sample conversations with simulated agents.*
+[Install on Windows](#install-on-windows) | [First task](#try-a-first-task) | [Delegate work](#work-with-child-agents) | [Controls](#voice-controls) | [Studio guide](docs/studio.md) | [Troubleshooting](#troubleshooting)
 
-[Install on Windows](#install-on-windows) | [Try a first task](#try-a-first-task) | [Voice controls](#voice-controls) | [Troubleshooting](#troubleshooting)
+![Studio showing a parent, two children and a delegation approval with shared filenames](docs/studio.png)
+
+*Simulated session. The parent is asking to send follow-up assignments to Agents 02 and 03.*
 
 > [!IMPORTANT]
-> Each chat works in a private copy. Click **Merge...** to review and apply files to the original project. **Closing Studio discards unmerged work after confirmation.** New agents have **Sandbox commands** enabled. Enabling **Global commands** allows approved shell commands to use your Windows permissions. Whisper and Piper run locally. Approved web searches send the query to DuckDuckGo. See the [Studio guide](docs/studio.md).
+> **Merge before closing.** Each chat works in a private copy. Use **To parent...** for child edits, then **Merge...** on the parent to apply selected files to your project. Confirming exit deletes all unmerged work and temporary child chats.
+
+For local use, choose an installed Ollama model and leave web tools off. Approved searches send queries to DuckDuckGo. **Global commands** starts disabled. Enabling it lets approved shell commands access files outside the working copy with your Windows permissions. [Review the command settings](docs/studio.md#sandbox-and-global-commands).
 
 ## Install on Windows
 
@@ -62,8 +66,8 @@ These commands create a folder under your Windows user profile and open it in Po
 
 ```powershell
 Set-Location $HOME
-git clone https://github.com/dartik24/Cline-Desktop-VUI-Wrapper.git
-Set-Location .\Cline-Desktop-VUI-Wrapper
+git clone https://github.com/dartik24/Cline-Voice-Studio.git
+Set-Location .\Cline-Voice-Studio
 ```
 
 You should see `Setup.cmd`, `Start Studio.cmd`, `Studio` and `Avatar` when you run `Get-ChildItem`. Keep these folders together. Studio uses shared voice components in `Avatar`.
@@ -89,7 +93,7 @@ ollama pull qwen3:8b
 ollama list
 ```
 
-Confirm that the model name appears in the list. You only need to download each model once.
+Confirm that the model name appears in the list. You only need to download each model once. Document attachments work with text models. For screenshots or photos, choose a model that also supports vision. Studio checks this with Ollama before sending an image.
 
 ### 6. Launch Studio
 
@@ -113,7 +117,18 @@ Studio starts the Cline worker, loads Whisper and checks Ollama at `127.0.0.1:11
 3. Review the requested file path. Choose **Approve once** if it matches your request. The answer should appear in the chat and play aloud if **Read replies** is enabled.
 4. With the message box empty, press **Space** and ask a follow-up question in English. Pause briefly to finish recording. If Windows blocks recording, enable microphone access for desktop apps in Windows Settings.
 
-**Act** can edit files and run commands. The first task copies the selected folder to a [private sandbox](docs/studio.md#private-sandboxes). Use **New session** for a fresh copy. All tools start with manual approval. Review each request before enabling [automatic approvals](docs/studio.md#tool-approvals).
+**Act** can edit files and run commands. The first task copies the selected folder to a [private sandbox](docs/studio.md#private-sandboxes). Use **New session** for a fresh copy. Enabled tools start with manual approval. Review each request before enabling [automatic approvals](docs/studio.md#tool-approvals).
+
+## Work with child agents
+
+Use **+ Agent** for independent tasks that can run concurrently. For one coordinated task, a parent can reuse up to three children. Children work one at a time in their own copies and report back to the parent.
+
+1. Select the parent, choose **Act** and open **Tools and approvals**. Enable **Delegate tasks**, leave it on **Ask first** and click **Save**.
+2. Click **Attach** to add a brief, then ask “Have one child compare the code with the attached brief and another check test coverage. Summarize the gaps.”
+3. Check the assignments and shared filenames before clicking **Approve once**. Children receive document text and supported images sent in this parent chat, including earlier messages. [See attachment limits](docs/studio.md#chat-attachments).
+4. Select a numbered shape to inspect its work. Ask the parent to continue with a specific child by number. If there are edits, review them with **To parent...**, then **Merge...** on the parent.
+
+To retire a child, ask the parent to delete it by number. **Delete permanently** always requires your confirmation. [See what gets removed](docs/studio.md#removing-child-agents).
 
 ## Voice controls
 
@@ -121,9 +136,10 @@ Studio starts the Cline worker, loads Whisper and checks Ollama at `127.0.0.1:11
 | --- | --- |
 | Talk or cancel recording | Press **Space** with an empty message box, or click the center shape. |
 | Send a typed message | **Enter** sends. **Shift+Enter** adds a line. |
+| Attach documents or images | Click **Attach**, drop files into the message box or paste a screenshot. Documents are sent as text. Images require a vision model. [See formats and limits](docs/studio.md#chat-attachments). |
 | Switch agents | Click an orbiting shape. Hover to see its status. |
 | Create another agent | Click **+ Agent**, select its shape and choose a working folder. |
-| Delegate work | In **Act**, enable **Delegate tasks** in **Tools and approvals**. Ask the parent to give up to three independent tasks to children. [Review the workflow](docs/studio.md#delegating-work). |
+| Delegate work | In **Act**, enable **Delegate tasks** on the parent. [Assign, reuse or remove children](docs/studio.md#delegating-work). |
 | Choose a context window | Before starting a chat, select **Auto** or **8K** through **128K** beside **Context**. Studio remembers your choice for each model. |
 | Choose tools and approvals | Select an agent and open **Tools and approvals** to change global, agent and chat settings. [See the panel](docs/studio.md#agent-tools). |
 | Inspect an action | Click the triangle beside a command, edit or other tool action in the chat. [See an example](docs/studio.md#inspecting-actions). |
@@ -143,7 +159,7 @@ Two light trails indicate thinking. An amber ring means an agent needs approval.
 
 Say or type **Remember globally that I prefer short spoken answers** to save a preference for all agents. **Remember that this project uses Python 3.11** shares a note with agents working from the same original folder. For a private note, say **Remember for this agent that I prefer detailed reviews**. To save a completed report, ask **Summarize this folder and save it in project memory**.
 
-Open **Memory** to manage notes. Studio stores them locally and retrieves relevant notes before each task. Deleting a chat also deletes its learned notes. Deleting an agent clears its private notes before the number is reused. Global notes have a 64 KiB storage budget and compress automatically. See [memory settings and retention](docs/studio.md#persistent-memory).
+Open **Memory** to manage local notes. With automatic learning enabled, the selected local model summarizes the goal and outcome of each eligible exchange in one or two sentences. Each agent keeps three recent private recaps per chat. Project memory tracks changes in the sandbox and files merged into the original folder. Deleting a chat also deletes its learned notes. Deleting an agent clears its private notes before the number is reused. Global notes have a 64 KiB storage budget and compress automatically. See [memory settings and retention](docs/studio.md#persistent-memory).
 
 ## Troubleshooting
 
@@ -153,11 +169,27 @@ Open **Memory** to manage notes. Studio stores them locally and retrieves releva
 | Setup reports an incompatible `.venv` | Verify Python 3.11 x64 and run setup in a fresh clone. Keep existing environments intact. |
 | The model list is empty | Run `ollama list`. If the service is unavailable, open Ollama and check `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Reopen Studio after downloading a model. |
 | The agent replies but cannot use tools | Choose a tool-capable model. Start a **New session** to change the model or folder for an existing conversation. |
+| Send is disabled after attaching a file | Wait for extraction or the vision check. Read the message below the input. Click the filename to remove an unreadable file or an unsupported image. |
+| A child cannot find an attached file by path | Ask about the shared content by filename. To let a child edit a file, put it in the parent's working copy before creating that child. |
 | Voice input fails | Check the default recording device and desktop microphone permission. Run `.\Setup.cmd` as the same Windows user who launches Studio to cache Whisper. |
 | There is no spoken output | Enable **Read replies** for the selected agent, verify `ffplay -version` and check the Windows output device. Run `.\.venv\Scripts\python.exe scripts\install_voice.py` to retry the Piper model download. Short cues and fallback playback use a Windows SAPI voice. |
 | The shortcut closes immediately | Launch `& ".\Start Studio.cmd"` in PowerShell to see any startup errors. |
 
 ## Development
+
+### Updating an existing checkout
+
+Merge the work you want to keep and close Studio. In PowerShell, open the project folder on `main` and run the following commands.
+
+```powershell
+git pull --ff-only
+.\Setup.cmd --no-model
+& ".\Start Studio.cmd"
+```
+
+This refreshes the dependencies and reuses your cached voice models. Run `.\Setup.cmd` without the flag if the models are missing.
+
+### Running tests
 
 Use a separate checkout to run the simulated test suite without downloading Whisper or an Ollama model.
 

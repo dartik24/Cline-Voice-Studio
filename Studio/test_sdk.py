@@ -88,6 +88,33 @@ class SDK(unittest.TestCase):
         self.proc.stdin.write(json.dumps(msg)+"\n")
         self.proc.stdin.flush()
 
+    def test_child_uses_resumed_parent_attachments(self):
+        parent,child = uuid.uuid4().hex,uuid.uuid4().hex
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+        self.send(parent,model="vision-test",prompt="review these privately",attachments=[
+            dict(name="notes.pdf",text="brief-marker",partial=True),
+            dict(name="diagram.png",image="data:image/png;base64,"+png)])
+        self.take("ready",parent)
+        self.take("final",parent)
+        self.stop(self.proc)
+        self.start()
+        self.send(parent,model="vision-test",turn=2,resume=True,sandboxed=True,delegate=True)
+        self.take("ready",parent)
+        self.take("final",parent)
+        self.send(child,parentId=parent,model="vision-test",prompt="check inherited files")
+        self.take("ready",child)
+        self.assertEqual(json.loads(self.take("final",child)["text"]),dict(docs=1,updates=0,images=1,leaked=False))
+        text_child = uuid.uuid4().hex
+        self.send(text_child,parentId=parent,model="text-test",prompt="check inherited files")
+        self.take("ready",text_child)
+        self.assertEqual(json.loads(self.take("final",text_child)["text"]),dict(docs=1,updates=0,images=0,leaked=False))
+
+    def test_image_gate_at_worker(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="inspect uploads",attachments=[dict(name="image.png",image="data:image/png;base64,AAAA")])
+        self.assertFalse(self.take("ready",a)["vision"])
+        self.assertIn("vision",self.take("error",a)["text"])
+
     def test_relative_read_files_uses_the_sandbox(self):
         a = uuid.uuid4().hex
         (self.base/"example.txt").write_text("sample document marker")
@@ -159,7 +186,8 @@ class SDK(unittest.TestCase):
         self.take("ready", a)
         names = json.loads(self.take("final",a)["text"])
         catalog = self.online.get("tools", {})
-        self.assertEqual(sorted(catalog), names)
+        self.assertEqual(sorted(set(catalog)-{"delete_children"}), names)
+        self.assertIn("delete_children",catalog)
         self.assertIn("read_files", names)
         self.assertIn("web_search", names)
         self.assertIn("sandbox_command",names)
@@ -347,7 +375,7 @@ class SDK(unittest.TestCase):
         ready = self.take("ready",child)
         self.assertEqual(ready["limit"],16384)
         tools = json.loads(self.take("final",child)["text"])
-        self.assertFalse({"delegate_tasks","run_commands"} & set(tools))
+        self.assertFalse({"delegate_tasks","delete_children","run_commands"} & set(tools))
         copy = Path(ready["sandbox"])
         self.assertEqual((copy/"first.txt").read_text(),"initial")
         (copy/"first.txt").write_text("edit")
@@ -565,6 +593,22 @@ class SDK(unittest.TestCase):
         self.send(a, "answer", token=req["token"], approve=True)
         self.assertTrue(self.take("activity", a)["failed"])
         self.assertEqual(self.take("final", a)["text"], "Search calls 1. No results.")
+
+    def test_shutdown_forgets_child_context_and_preserves_parent(self):
+        parent,child = uuid.uuid4().hex,uuid.uuid4().hex
+        self.send(parent)
+        self.take("ready",parent)
+        self.take("final",parent)
+        self.send(child,parentId=parent)
+        self.take("ready",child)
+        self.take("final",child)
+        self.stop(self.proc)
+        self.start()
+        self.send(child,resume=True,turn=2,parentId=parent)
+        self.assertIn("missing",self.take("error",child)["text"])
+        self.send(parent,resume=True,turn=2,prompt="prior context")
+        self.take("ready",parent)
+        self.assertEqual(self.take("final",parent)["text"],"Context found")
 
     def test_delete_saved_context(self):
         a, b = uuid.uuid4().hex, uuid.uuid4().hex

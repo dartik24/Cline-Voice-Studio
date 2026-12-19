@@ -70,20 +70,52 @@ class Notes(unittest.TestCase):
         db.merged(self.a.id,{"red.py":"replaced"})
         self.assertNotIn("red.py",db.recall(self.b,"project"))
 
+    def test_new_generation_replaces_old_sandbox_state(self):
+        db = self.store
+        db.snapshot(self.a,{"red.py":"first"})
+        db.learn(self.a,"Updated red.py to use timeouts.",{"red.py":"first"})
+        db.snapshot(self.a,{"red.py":"second","green.py":"new"})
+        rows = db.list(self.b)
+        self.assertEqual(len(rows),1)
+        self.assertIn("green.py",rows[0]["text"])
+        self.assertNotIn("timeouts",rows[0]["text"])
+        db.snapshot(self.a,{})
+        self.assertFalse(db.list(self.b))
+
+    def test_private_changes_and_merged_paths_remain_private(self):
+        db = self.store
+        db.configure(sharing=False)
+        db.snapshot(self.a,{"green.py":"one"})
+        self.assertTrue(db.pending(self.a.id))
+        self.assertFalse(db.list(self.b))
+        db.record_merge(self.a,{"green.py":"one"})
+        self.assertFalse(db.pending(self.a.id))
+        self.assertIn("green.py",db.recall(self.a,"green"))
+        db.configure(sharing=True,automatic=False)
+        db.record_merge(self.a,{"another.py":"two"})
+        self.assertNotIn("another.py",db.recall(self.a,"another"))
+        self.assertFalse(db.list(self.b))
+
     def test_automatic_classes_separate_plans_and_facts_from_pending_edits(self):
         db = self.store
-        db.learn(self.a,"Next step is to test the microphone. I updated voice.py.",
-                 {"voice.py":"one","other.py":"two"},prompt="Our goal is to study voice interfaces.")
+        prompt = "Our goal is to study voice interfaces."
+        reply = "Next step is to test the microphone. I updated voice.py."
+        db.learn(self.a,reply,{"voice.py":"one","other.py":"two"},prompt=prompt)
+        db.save_summary(self.a,db.exchange(self.a,prompt,reply,edited=True),
+                        "The voice research sandbox was revised and microphone testing remains open.")
         notes = {n["text"]:(n["scope"],bool(n["dependencies"])) for n in db.list(self.a)}
         self.assertEqual(notes,{
             "Our goal is to study voice interfaces.":("Project",False),
-            "Next step is to test the microphone.":("Agent",False),
+            "The voice research sandbox was revised and microphone testing remains open.":("Agent",False),
             "I updated voice.py.":("Project",True)})
         self.assertNotIn("microphone",db.recall(self.b,"test"))
         db.merged(self.a.id,{"voice.py":"one"})
         self.assertFalse(db.pending(self.a.id))
-        db.learn(self.a,"I fixed the audio buffer. The project uses Python.",
-                 {"other.py":"two"},prompt="I prefer concise spoken replies.")
+        prompt = "I prefer concise spoken replies."
+        reply = "I fixed the audio buffer. The project uses Python."
+        db.learn(self.a,reply,{"other.py":"two"},prompt=prompt)
+        db.save_summary(self.a,db.exchange(self.a,prompt,reply,edited=True),
+                        "The user values brief narration and received an update on sandbox audio repairs.")
         self.assertEqual(len(db.list(self.a,scope="Agent")),2)
         self.assertFalse(db.list(self.b,scope="Agent"))
         db.discard(self.a.id)
@@ -173,6 +205,8 @@ class Notes(unittest.TestCase):
         self.assertEqual(len(db.list(self.a)),4)
         db.configure(automatic=True,sharing=False)
         db.learn(self.a,"OK.",{},prompt="It is used for making recordings.")
+        db.save_summary(self.a,db.exchange(self.a,"It is used for making recordings.","OK."),
+                        "The recording purpose was acknowledged.")
         self.assertEqual(len(db.list(self.a,scope="Agent")),1)
         self.assertEqual(len(db.list(self.b)),4)
 
@@ -193,7 +227,11 @@ class Notes(unittest.TestCase):
         db = self.store
         db.put(self.a,"Project","Original project note")
         db.configure(sharing=False)
-        db.learn(self.a,"This prototype uses a custom directory.",{})
+        prompt = "Where are the prototype files?"
+        reply = "This prototype uses a custom directory."
+        db.learn(self.a,reply,{},prompt=prompt)
+        db.save_summary(self.a,db.exchange(self.a,prompt,reply),
+                        "The prototype files were located in a nonstandard folder.")
         self.assertNotIn("project note",db.recall(self.a,"project"))
         self.assertIn("prototype",db.recall(self.a,"prototype"))
         db.configure(sharing=True)

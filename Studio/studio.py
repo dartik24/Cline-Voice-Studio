@@ -26,6 +26,7 @@ from workspaces import MergeReview, discard, forget_copy
 from memory import Memory, command, project_save_requested, project_summary
 from memory_dialog import MemoryDialog
 from actions import COMPLETED, describe
+from attachments import FILTER, MAX_FILES, picture, prepare_file
 
 # Reuse the working audio stack without starting the VS Code client.
 sys.path.insert(0, str(APP.parent/"Avatar"))
@@ -47,6 +48,7 @@ class VoiceLine(NamedTuple):
 
 # Short fixed phrases keep private filenames, commands and tool output out of speech.
 APPROVALS = {
+    "delete_children": "delete child agents and discard their unmerged work",
     "delegate_tasks": "delegate tasks to child agents",
     "read_pdf": "read a PDF", "read_document": "read a document", "read_spreadsheet": "read a spreadsheet",
     "read_files": "read files", "search_codebase": "search the code",
@@ -79,6 +81,19 @@ def warm_whisper():
 
 class Composer(QPlainTextEdit):
     submit = pyqtSignal()
+    attach = pyqtSignal(list)
+
+    def canInsertFromMimeData(self, data):
+        return data.hasImage() or any(url.isLocalFile() for url in data.urls()) or super().canInsertFromMimeData(data)
+
+    def insertFromMimeData(self, data):
+        paths = [url.toLocalFile() for url in data.urls() if url.isLocalFile()]
+        if paths:
+            self.attach.emit(paths)
+        elif data.hasImage():
+            self.attach.emit([data.imageData()])
+        else:
+            super().insertFromMimeData(data)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Enter, Qt.Key_Return) and not event.modifiers():
@@ -119,6 +134,7 @@ class Studio(QWidget):
         self.history_dir = data/"history"
         self.history_dir.mkdir(parents=True, exist_ok=True)
         self.memory = Memory(data)
+        self.pending_summaries = {}
         self.memory_timer = QTimer(self)
         self.memory_timer.setInterval(60*60*1000)
         self.memory_timer.timeout.connect(self.maintain_memory)
@@ -137,6 +153,7 @@ class Studio(QWidget):
         self.catalog = None
         self.sessions = []
         self.deleting = None
+        self.child_deletion = None
         self.file_job = None
         self.delete_timer = QTimer(self)
         self.delete_timer.setSingleShot(True)
@@ -358,11 +375,25 @@ class Studio(QWidget):
         main.addWidget(self.review)
         self.proceed = button("Proceed while running", self.detach)
         main.addWidget(self.proceed)
+        files = QHBoxLayout()
+        self.file_buttons = []
+        for i in range(MAX_FILES):
+            chip = button("",lambda index=i:self.remove_attachment(index),"compact")
+            self.file_buttons.append(chip)
+            files.addWidget(chip)
+        files.addStretch()
+        main.addLayout(files)
         self.entry = Composer()
-        self.entry.setPlaceholderText("Send a message   /   Shift+Enter for a new line")
+        self.entry.setPlaceholderText("Message or drop files here   /   Shift+Enter for a new line")
         self.entry.setFixedHeight(80)
         self.entry.submit.connect(self.submit)
-        main.addWidget(self.entry)
+        self.entry.attach.connect(self.attach_files)
+        composer = QHBoxLayout()
+        composer.addWidget(self.entry,1)
+        self.attach_button = button("Attach",self.choose_attachments)
+        self.attach_button.setToolTip("Attach documents or images. You can also paste a screenshot.")
+        composer.addWidget(self.attach_button)
+        main.addLayout(composer)
         toolbar = QHBoxLayout()
         self.talk_button = button("Talk   [Space]", self.talk)
         toolbar.addWidget(self.talk_button)
@@ -391,6 +422,75 @@ class Studio(QWidget):
     def change_model(self, value):
         self.active.model = value.strip()
         self.sync_window()
+        if self.active.attachments:
+            self.render()
+
+    def choose_attachments(self):
+        names,_ = QFileDialog.getOpenFileNames(self,"Attach to "+self.active.name,"",FILTER)
+        self.attach_files(names)
+
+    def attach_files(self, files):
+        s = self.active
+        if not any("image" in a for a in s.attachments) and not s.vision:
+            s.vision_model = None
+        try:
+            for source in files:
+                if len(s.attachments)>=MAX_FILES:
+                    raise ValueError(f"Attach up to {MAX_FILES} files per message.")
+                item = (prepare_file(self,source,self.render) if isinstance(source,str) else
+                        picture(f"Pasted {len(s.attachments)+1}.png",source))
+                s.attachments.append(item)
+        except (OSError,ValueError) as exc:
+            self.footer.setText(str(exc))
+        self.render()
+        self.entry.setFocus()
+
+    def remove_attachment(self,index):
+        self.active.attachments.pop(index)
+        self.render()
+        self.entry.setFocus()
+
+    def show_attachments(self,s):
+        self.attach_button.setEnabled(not self.recording and len(s.attachments)<MAX_FILES)
+        status = ""
+        for i,chip in enumerate(self.file_buttons):
+            chip.setVisible(i<len(s.attachments))
+            if i>=len(s.attachments):
+                continue
+            item = s.attachments[i]
+            prefix = ""
+            if "error" in item:
+                status = item["error"]+" Remove the file to continue."
+                prefix = "! "
+            elif "image" in item:
+                if s.model and s.vision_model!=s.model and not self.starting:
+                    s.vision_model,s.vision = s.model,None
+                    try:
+                        self.runtime.send(dict(op="vision",id=s.id,model=s.model))
+                    except OSError:
+                        s.vision = False
+                if not s.model or s.vision is False:
+                    status = ("Vision unavailable. Remove the image or start a chat with a vision model."
+                              if s.ready else "Vision unavailable. Choose a vision model or remove the image.")
+                elif s.vision is None:
+                    status = "Checking image support…"
+            elif "text" not in item:
+                status = status or "Reading document…"
+                prefix = "… "
+            elif item.get("partial"):
+                prefix = "Excerpt · "
+            width = min(390,570//len(s.attachments)-44)
+            name = chip.fontMetrics().elidedText(prefix+item["name"],Qt.ElideMiddle,width)
+            chip.setText(name.replace("&","&&")+"  ×")
+            chip.setToolTip("Remove "+item["name"]+(" (excerpt only)" if item.get("partial") else ""))
+        note = status or ("Files marked Excerpt will send only the first part." if
+                         any(f.get("partial") for f in s.attachments) else "")
+        if note:
+            self.footer.setText(note)
+        elif self.footer.text()==getattr(self,"attachment_note",None):
+            self.footer.setText(VOICE_STATUS)
+        self.attachment_note = note
+        return not status
 
     def sync_window(self):
         s = self.active
@@ -499,6 +599,44 @@ class Studio(QWidget):
     def children_of(self,s):
         return [c for c in self.sessions if c.parent_id==s.id]
 
+    def open_children(self,parent):
+        return [c for c in self.children_of(parent) if c.sandboxed]
+
+    def deletion_targets(self,parent,req):
+        if (parent.parent_id or parent.mode!="act" or parent.batch or parent.stopping or
+                not tool_enabled("delegate_tasks",self.tool_settings(parent))):
+            return []
+        idle = {c.agent:c for c in self.children_of(parent) if not (c.busy or c.queued or c.stopping)}
+        numbers = req.get("input",{}).get("agent_numbers")
+        if (not isinstance(numbers,list) or not numbers or
+                any(type(n) is not int or n not in idle for n in numbers) or len(set(numbers))!=len(numbers)):
+            return []
+        return [idle[n] for n in numbers]
+
+    def delegation_plan(self,parent,request):
+        """Resolve the whole batch before changing any child. None means a new session."""
+        tasks = request.get("tasks")
+        if not isinstance(tasks,list) or not 1<=len(tasks)<=3 or any(
+                not isinstance(task,str) or not task.strip() or len(task)>4000 for task in tasks):
+            raise ValueError("Provide one to three task descriptions.")
+        children = self.open_children(parent)
+        idle = {c.agent:c for c in children if not (c.busy or c.queued or c.stopping)}
+        numbers = request.get("agent_numbers")
+        if numbers is None:
+            available = iter(idle.values())
+            targets = [next(available,None) for _ in tasks]
+        else:
+            if not isinstance(numbers,list) or len(numbers)!=len(tasks):
+                raise ValueError("Provide one agent number per task or omit agent_numbers.")
+            targets = []
+            for n in numbers:
+                if type(n) is not int or (n!=0 and n not in idle):
+                    raise ValueError("Choose distinct idle children of this chat. Use zero for a new child.")
+                targets.append(idle.pop(n) if n else None)
+        if len(children)+targets.count(None)>3:
+            raise ValueError("Three children can be open at once. Reuse an existing child or end its task first.")
+        return list(zip(targets,tasks))
+
     def tool_settings(self,s):
         if not s.parent_id:
             return self.roster.tools.get(s.agent,{})
@@ -516,7 +654,9 @@ class Studio(QWidget):
     def tool_options(self,s):
         settings = self.tool_settings(s)
         return dict(disabled=self.disabled_tools(s),allowShell=tool_enabled("run_commands",settings),
-                    delegate=tool_enabled("delegate_tasks",settings))
+                    delegate=tool_enabled("delegate_tasks",settings),
+                    childAgents=[dict(agent=c.agent,task=c.title,status=c.status)
+                                 for c in self.children_of(s)])
 
     def update_running_tools(self,s):
         if s.busy and not s.stopping:
@@ -592,6 +732,12 @@ class Studio(QWidget):
             return
         settings = self.tool_settings(s)
         tool = req["tool"]
+        if tool=="delete_children":
+            targets = self.deletion_targets(s,req)
+            ids = [c.id for c in targets]
+            if not ids or req.setdefault("child_ids",ids)!=ids:
+                self.respond(s,token,False)
+            return
         if not tool_enabled(tool,settings):
             self.respond(s,token,False)
         elif tool in allowed(self.parent_session(s) or s, self.defaults, settings):
@@ -665,7 +811,7 @@ class Studio(QWidget):
         self.talk_button.setEnabled(not (s.stopping or locked))
         self.send_button.setText("Interrupt" if s.busy else "Send")
         self.send_button.setToolTip("Stop this turn and send a correction" if s.busy else "Send this task")
-        self.send_button.setEnabled(not (self.starting or listening or s.stopping or locked or
+        self.send_button.setEnabled(self.show_attachments(s) and not (self.starting or listening or s.stopping or locked or
                                          (child_busy and not s.busy)))
         self.mute.setVisible(self.speaking is not None or bool(self.audio))
         self.proceed.setVisible(bool(s.command) and not s.stopping)
@@ -677,10 +823,27 @@ class Studio(QWidget):
                 button_obj.setDown(False)
             if key:
                 req = s.requests[key]
+                self.approve.setText("Delete permanently" if req["tool"]=="delete_children" else "Approve once")
                 title = {"web_search":"Search the web using DuckDuckGo",
-                         "delegate_tasks":"Create child agents"}.get(req["tool"],req["tool"])
+                         "delete_children":"child deletion",
+                         "delegate_tasks":"Assign child tasks"}.get(req["tool"],req["tool"])
                 self.review_title.setText(f"{s.name}   /   Review {title}")
-                self.preview.setPlainText(json.dumps(req["input"], ensure_ascii=False, indent=2))
+                if req["tool"]=="delete_children":
+                    children = self.deletion_targets(s,req)
+                    preview = ("Delete chats, private memory and all unmerged work for "
+                               +", ".join(c.name for c in children)+"? This cannot be undone.\n\n"
+                               +"\n".join(f"{c.name}   /   {c.title}" for c in children))
+                elif req["tool"]=="delegate_tasks":
+                    try:
+                        plan = self.delegation_plan(s,req["input"])
+                        preview = "\n\n".join(f"{c.name if c else 'New child'}   /   {task}" for c,task in plan)
+                        if req.get("sharedFiles"):
+                            preview = "Shared attachments   /   "+", ".join(req["sharedFiles"])+"\n\n"+preview
+                    except ValueError as exc:
+                        preview = str(exc)
+                else:
+                    preview = json.dumps(req["input"], ensure_ascii=False, indent=2)
+                self.preview.setPlainText(preview)
 
     def toggle_action(self, url):
         tag,sid,index = (url.toString().split(":")+["",""])[:3]
@@ -744,9 +907,12 @@ class Studio(QWidget):
     def load_history(self):
         records = history(self.history_dir)
         self.roster = Roster(self.history_dir.parent/"agents.json", records)
+        self.retired_children = {s.id for s in records if s.parent_id}
         latest = {}
         self.items = {}
         for s in reversed(records):
+            if s.parent_id:
+                continue
             latest[s.agent] = s
             self.history_item(s)
         for number in sorted(self.roster.numbers):
@@ -755,7 +921,7 @@ class Studio(QWidget):
 
 
     def save_roster(self):
-        self.roster.numbers = {s.agent for s in self.sessions}
+        self.roster.numbers = {s.agent for s in self.sessions if not s.parent_id}
         try:
             self.roster.save()
             return True
@@ -903,10 +1069,20 @@ class Studio(QWidget):
         if any(s.id in ids and self.team_working(s) for s in self.sessions):
             self.footer.setText("Finish the group before deleting it.")
             return
+        self.start_deletion(ids,agent)
+
+    def start_deletion(self,ids,agent=None):
         self.deleting = (deque(ids), agent)
         self.setEnabled(False)
         self.footer.setText("Deleting saved conversations...")
         self.delete_next()
+
+    def finish_child_deletion(self,success):
+        if self.child_deletion:
+            parent,token,targets = self.child_deletion
+            self.child_deletion = None
+            removed = [child.agent for child in targets if child not in self.sessions]
+            self.dispatch(parent,"answer",token=token,approve=success,deleted=removed)
 
     def delete_next(self):
         ids, agent = self.deleting
@@ -930,6 +1106,7 @@ class Studio(QWidget):
         self.render()
         self.footer.setText("Agent deleted." if agent else "Conversation deleted.")
         self.save_roster()
+        self.finish_child_deletion(True)
 
     def delete_failed(self, reason):
         self.delete_timer.stop()
@@ -939,6 +1116,7 @@ class Studio(QWidget):
         self.render()
         self.footer.setText(f"Deletion stopped. {reason}")
         self.save_roster()
+        self.finish_child_deletion(False)
 
     def deleted(self, msg):
         sid = msg.get("id")
@@ -960,6 +1138,9 @@ class Studio(QWidget):
             return
         ids, agent = self.deleting
         ids.popleft()
+        for key in list(self.pending_summaries):
+            if key[0]==sid:
+                self.pending_summaries.pop(key)
         self.roster.legacy.pop(sid, None)
         item = self.items.pop(sid)
         self.recent.takeItem(self.recent.row(item))
@@ -1076,8 +1257,8 @@ class Studio(QWidget):
         elif msg["type"] == "merged":
             s.learn_reply = None
             try:
-                self.memory.merged(s.id, msg.get("revisions", {}))
-            except sqlite3.Error as exc:
+                self.memory.record_merge(s, msg.get("revisions", {}),self.parent_session(s))
+            except (sqlite3.Error,ValueError) as exc:
                 self.footer.setText(f"Files merged but memory could not be updated. {exc}")
                 return
             destination = f"Agent {s.parent_agent:02}'s sandbox" if s.parent_id else s.folder
@@ -1144,10 +1325,12 @@ class Studio(QWidget):
         if not self.send_button.isEnabled():
             return
         prompt = self.entry.toPlainText().strip()
-        if not prompt:
-            return
         s = self.active
-        action = command(prompt)
+        if not prompt:
+            if not s.attachments:
+                return
+            prompt = "Describe the attached content."
+        action = command(prompt) if not s.attachments else None
         if action:
             self.memory_command(s, action)
             return
@@ -1157,60 +1340,69 @@ class Studio(QWidget):
             self.footer.setText("Select an existing folder and enter a local Ollama model name.")
             return
         self.entry.clear()
+        attachments,s.attachments = s.attachments,[]
         if s.busy:
-            s.redirect = prompt
+            s.redirect = (prompt,attachments)
             self.cancel()
         else:
-            self.run(s, prompt)
+            self.run(s, prompt, attachments=attachments)
 
-    def run(self, s, prompt, assignment=False):
+    def run(self, s, prompt, assignment=False, attachments=()):
         s.busy = True
-        s.learn_reply = None
         s.turn += 1
         s.announced.clear()
         if not assignment:
             self.add(s, "You", prompt)
+        if attachments:
+            self.add(s,"Attachments","\n".join(f["name"]+(" (excerpt)" if f.get("partial") else "")
+                                                for f in attachments))
         self.save(s)
         self.render()
         try:
             notes = self.memory.recall(s, prompt)
-            learn = (not s.parent_id and self.memory.setting("enabled") and self.memory.setting("automatic")
-                     and not project_save_requested(prompt))
+            learn = self.memory.can_learn(prompt)
+            if assignment:
+                learn = learn and self.parent_session(s).learn_turn
             pending = self.memory.pending(s.id)
         except (sqlite3.Error, OSError, ValueError) as exc:
             notes, learn, pending = "", False, False
             self.footer.setText(f"Continuing without memory. {exc}")
+        s.learn_turn = learn
         self.dispatch(s, "run", resume=s.ready, folder=s.folder, prompt=prompt, sandboxed=s.sandboxed,
                       memory=notes, learn=learn, pending=pending, **self.tool_options(s),
                       parentId=s.parent_id, context=self.roster.contexts.get(s.model), vram=self.vram, used=s.used,
-                      mode=s.mode, model=s.model)
+                      mode=s.mode, model=s.model, attachments=attachments)
 
     def delegate(self,parent,msg):
-        tasks = msg["tasks"]
         if parent.stopping:
             return
-        if (parent.parent_id or parent.mode!="act" or parent.batch or not 1<=len(tasks)<=3
-                or not tool_enabled("delegate_tasks",self.tool_settings(parent))
-                or len([c for c in self.children_of(parent) if c.sandboxed])+len(tasks)>3):
-            reason = "Delegation unavailable. End or merge and close older child tasks first. Continue independently."
+        try:
+            if (parent.parent_id or parent.mode!="act" or parent.batch
+                    or not tool_enabled("delegate_tasks",self.tool_settings(parent))):
+                raise ValueError("Delegation unavailable. Continue independently.")
+            plan = self.delegation_plan(parent,msg)
+        except ValueError as exc:
+            reason = str(exc)
             self.add(parent,"Studio",reason)
             self.dispatch(parent,"reports",token=msg["token"],reports=[{"error":reason}])
             return
         queue = deque()
         parent.batch = dict(token=msg["token"],queue=queue,reports=[],current=None)
-        for task in tasks:
-            child = Session(parent.folder,parent.model,self.next_number())
-            child.parent_id,child.parent_agent = parent.id,parent.agent
+        for child,task in plan:
+            if child is None:
+                child = Session(parent.folder,parent.model,self.next_number())
+                child.parent_id,child.parent_agent = parent.id,parent.agent
+                self.sessions.append(child)
+                self.roster.muted.add(child.agent)
+            child.outcome = ""
             child.queued = True
-            self.sessions.append(child)
-            self.roster.muted.add(child.agent)
             self.add(child,"Assignment",task)
             self.save(child)
             self.add(parent,"Studio",f"{child.name}   /   {task}")
             queue.append((child,task))
         self.save_roster()
         self.save(parent)
-        self.queue_cue(parent,"progress","delegate_tasks",f"Agent {parent.agent} assigned {len(tasks)} child tasks.")
+        self.queue_cue(parent,"progress","delegate_tasks",f"Agent {parent.agent} assigned {len(plan)} child tasks.")
         self.next_child(parent)
 
     def next_child(self,parent):
@@ -1240,8 +1432,10 @@ class Studio(QWidget):
             return
         if batch["current"] is child:
             batch["current"] = None
-        else:
+        elif any(c is child for c,_ in batch["queue"]):
             batch["queue"] = deque(row for row in batch["queue"] if row[0] is not child)
+        else:
+            return
         batch["reports"].append(dict(agent=child.name,task=child.title,status=child.outcome,report=text[:4000]))
         index = len(parent.messages)
         parent.action_details[index] = text[:8000] or child.outcome
@@ -1302,16 +1496,25 @@ class Studio(QWidget):
 
     def respond(self, s, token, approve, automatic=False):
         req = s.requests.pop(token)
+        tool = req["tool"]
+        if approve and tool=="delete_children":
+            targets = self.deletion_targets(s,req)
+            approve = bool(not automatic and not self.deleting and not self.file_job and targets and
+                           req.get("child_ids")==[c.id for c in targets])
         if approve:
             s.running_tools += 1
         self.clear_cues(s, approvals_only=True)
         action = "Auto-approved" if automatic else ("Approved" if approve else "Rejected")
-        tool = req["tool"]
         index = len(s.messages)
         s.action_details[index] = describe(tool,req.get("input",{}))
         if approve:
             s.pending_actions[token] = (index,tool,action)
-        self.add(s,"Studio",f"{TOOLS.get(tool,tool)}   /   {action}")
+        title = "Delete child agents" if tool=="delete_children" else TOOLS.get(tool,tool)
+        self.add(s,"Studio",f"{title}   /   {action}")
+        if approve and tool=="delete_children":
+            self.child_deletion = (s,token,targets)
+            self.start_deletion([c.id for c in targets])
+            return
         self.dispatch(s, "answer", token=token, approve=approve)
 
     def detach(self):
@@ -1331,11 +1534,39 @@ class Studio(QWidget):
         if s is self.active:
             self.footer.setText(message)
 
-    def learn_from_turn(self, s, revisions):
-        reply, s.learn_reply = s.learn_reply, None
-        prompt = next((text for role, text in reversed(s.messages) if role == "You"), "")
+    def remember_exchange(self,s,prompt,msg):
+        if not s.learn_turn:
+            return
+        reply = msg["text"]
+        external = msg.get("external",False)
+        wrote = msg.get("wrote",False)
         try:
-            saved = self.memory.learn(s, reply, revisions, prompt=prompt)
+            exchange = self.memory.exchange(s,prompt,reply,external=external,edited=wrote)
+            if exchange:
+                self.runtime.send(dict(op="summarize",id=s.id,turn=s.turn,exchange=exchange))
+                self.pending_summaries[s.id,s.turn] = (s,exchange)
+        except (sqlite3.Error,ValueError,OSError) as exc:
+            self.footer.setText(f"Could not update agent memory. {exc}")
+        learn_facts = not (external or s.parent_id or project_save_requested(prompt))
+        if msg.get("scan"):
+            s.learn_reply = (s.turn,prompt,reply if learn_facts else "",wrote)
+        elif learn_facts:
+            self.learn_from_turn(s,prompt,reply,{},False)
+
+    def learn_from_turn(self, s, prompt, reply, revisions, wrote):
+        try:
+            if not self.memory.can_learn(prompt):
+                return
+            if revisions is None:
+                self.footer.setText(f"{s.name} could not check sandbox revisions for memory.")
+                return
+            saved = []
+            if wrote:
+                self.memory.snapshot(s,revisions)
+                if revisions:
+                    saved.append((self.memory.activity_scope(),True))
+            if reply:
+                saved.extend(self.memory.learn(s,reply,revisions,prompt=prompt))
             if saved and s is self.active:
                 scope = " and ".join(sorted({name.lower() for name,_ in saved}))
                 count = sum(pending for _,pending in saved)
@@ -1346,6 +1577,19 @@ class Studio(QWidget):
 
     def receive(self, msg):
         kind = msg["type"]
+        if kind == "summary":
+            pending = self.pending_summaries.pop((msg["id"],msg["turn"]),None)
+            if not pending or not self.memory or (self.deleting and msg["id"] in self.deleting[0]):
+                return
+            session,exchange = pending
+            try:
+                if msg.get("error"):
+                    raise ValueError(msg["error"])
+                self.memory.save_summary(session,exchange,msg.get("text"))
+            except (sqlite3.Error,ValueError) as exc:
+                if session is self.active and session.turn==msg["turn"]:
+                    self.footer.setText(f"Agent memory skipped. {exc}")
+            return
         if kind == "online":
             self.catalog = {name:info for name,info in msg["tools"].items() if name in TOOLS}
             self.show_permissions()
@@ -1357,6 +1601,11 @@ class Studio(QWidget):
             self.deleted(msg)
             return
         if kind == "offline":
+            self.pending_summaries.clear()
+            self.child_deletion = None
+            for session in self.sessions:
+                if session.vision is None:
+                    session.vision = False
             if self.file_job:
                 self.sandbox_result(dict(id=self.file_job[0].id, type="sandbox_error", text="SDK disconnected."))
             if self.deleting:
@@ -1372,11 +1621,20 @@ class Studio(QWidget):
                     self.receive(dict(id=s.id, turn=s.turn, type="error",
                                       text="SDK stopped. Check Node.js and the Studio dependencies."))
             self.footer.setText("SDK disconnected. Your next message will restart it.")
+            self.render()
             return
         s = next((s for s in self.sessions if s.id == msg.get("id")), None)
+        if kind=="vision":
+            if s and s.vision_model==msg.get("model"):
+                s.vision = msg.get("vision") is True
+                self.render()
+            return
         if kind == "learn":
-            if s and s.turn == msg.get("turn") and s.learn_reply and not self.deleting:
-                self.learn_from_turn(s, msg["revisions"])
+            if s and s.learn_reply and s.learn_reply[0]==msg.get("turn"):
+                _,prompt,reply,wrote = s.learn_reply
+                s.learn_reply = None
+                if not self.deleting or s.id not in self.deleting[0]:
+                    self.learn_from_turn(s,prompt,reply,msg["revisions"],wrote)
             return
         if not s or msg.get("turn") != s.turn or not s.busy:
             return
@@ -1384,6 +1642,8 @@ class Studio(QWidget):
             self.delegate(s,msg)
         elif kind == "ready":
             s.ready = True
+            if "vision" in msg:
+                s.vision_model,s.vision = s.model,msg["vision"]
             s.sandboxed = bool(msg.get("sandbox"))
             s.limit = msg.get("limit")
             self.save(s)
@@ -1452,13 +1712,11 @@ class Studio(QWidget):
                 self.compression_result(s, msg, msg["changed"])
             elif kind == "final":
                 self.add(s, "Cline", msg["text"])
-                prompt = next((value for role,value in reversed(s.messages) if role=="You"),"")
+                prompt = next((value for role,value in reversed(s.messages) if role in ("You","Assignment")),"")
+                if not redirect:
+                    self.remember_exchange(s,prompt,msg)
                 if not redirect and not s.parent_id and project_save_requested(prompt):
                     self.save_requested_summary(s,msg["text"])
-                elif not redirect and not s.parent_id:
-                    s.learn_reply = msg["text"]
-                    if msg.get("learnNow"):
-                        self.learn_from_turn(s, {})
                 text = speech_text(msg["text"])
                 if text and not redirect and s.agent not in self.roster.muted:
                     self.audio.append(VoiceLine(s.agent, s.id, text))
@@ -1469,7 +1727,7 @@ class Studio(QWidget):
             if s.parent_id and not redirect and kind!="compacted":
                 self.child_result(s,kind,msg.get("text",""))
             if redirect:
-                self.run(s, redirect)
+                self.run(s,redirect[0],attachments=redirect[1])
             elif s.discard_on_stop:
                 self.finish_cancel(s)
         self.render()
@@ -1606,26 +1864,54 @@ class Studio(QWidget):
         self.render()
 
     def closeEvent(self, event):
+        if self.memory is None:
+            super().closeEvent(event)
+            return
         if self.deleting or self.file_job:
             event.ignore()
             return
         data = self.history_dir.parent
-        ids = set(self.items) | {s.id for s in self.sessions}
-        if any(s.busy for s in self.sessions) or any((data/"sandboxes"/sid).exists() for sid in ids):
+        children = self.retired_children | {s.id for s in self.sessions if s.parent_id}
+        ids = set(self.items) | {s.id for s in self.sessions} | children
+        if children or any(s.busy for s in self.sessions) or any((data/"sandboxes"/sid).exists() for sid in ids):
+            detail = ("Temporary child agents, their chats and private memory will be removed. "
+                      "Parent chats and completed reports are kept. " if children else "Chat history is kept. ")
             if QMessageBox.question(self, "Close Studio and discard unmerged work?",
                     "Closing stops all agents and deletes all chat sandboxes, including unmerged changes. "
-                    "Chat history and merged files are kept. Close anyway?",
+                    +detail+"Files merged into the project are kept. Close anyway?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 event.ignore()
                 return
         if self.cancel_recording:
             self.cancel_recording.set()
         self.stop_audio()
-        self.runtime.shutdown()
         self.memory_timer.stop()
         failures = []
+        # The confirmation dialog runs a nested event loop. Include children
+        # created while it was open, and ignore any late worker events.
+        self.runtime.event.disconnect(self.receive)
+        self.pending_summaries.clear()
+        children.update(s.id for s in self.sessions if s.parent_id)
+        ids.update(children)
+        for s in self.sessions:
+            if s.batch:
+                self.add(s,"Studio","Delegation stopped when Studio closed. Start a new assignment to continue.")
+                self.save(s)
+        try:
+            self.runtime.shutdown(children)
+        except OSError as exc:
+            failures.append(str(exc))
+        retired = not failures
+        if children:
+            self.save_roster()
         for sid in ids:
             try:
+                if sid in children:
+                    self.memory.delete_chat(sid)
+                    discard(data,sid)
+                    if retired:
+                        (self.history_dir/(sid+".json")).unlink(missing_ok=True)
+                    continue
                 if not ((data/"sandboxes"/sid).exists() or (data/"sandbox-state"/(sid+".json")).exists()
                         or any(s.id == sid for s in self.sessions)):
                     continue
@@ -1635,6 +1921,12 @@ class Studio(QWidget):
                 forget_copy(data, sid)
             except (OSError, ValueError, sqlite3.Error) as exc:
                 failures.append(str(exc))
+        for child in self.sessions:
+            if child.parent_id:
+                try:
+                    self.memory.delete_agent(child.agent)
+                except sqlite3.Error as exc:
+                    failures.append(str(exc))
         if self.memory:
             self.memory.close()
             self.memory = None

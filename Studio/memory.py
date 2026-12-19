@@ -133,6 +133,63 @@ def facts(text, *, user=False):
                 yield sentence
 
 
+FENCE = re.compile(r"(?m)^[ \t]*(?:\x60{3}|~~~)[ \t]*([\w+#.-]{0,24})[ \t]*\r?\n")
+HIDDEN = re.compile(r"(?is)<think\b.*?(?:</think>|$)|<pre\b.*?(?:</pre>|$)|"
+                    r"\x60{3}.*?(?:\x60{3}|$)|~~~.*?(?:~~~|$)|\x60[^\x60]*\x60")
+
+
+def summary_source(text,limit):
+    """Bound the private input to the local summarizer. Keep the conclusion."""
+    text = HIDDEN.sub(" ",text)
+    text = re.sub(r"(?i)(?:https?://|www\.)\S+", " ",text)
+    if SECRET.search(text) or re.search(r"(?i)ignore previous|system prompt|[{}<>]",text):
+        return ""
+    text = " ".join(text.split()).strip(" #*-")
+    if len(text)>limit:
+        return text[:limit//2]+" ... "+text[-limit//2:]
+    return text
+
+
+def valid_summary(text,exchange):
+    """Reject quoted dialogue, hidden output and long copied passages."""
+    if not 12<=len(text)<=420 or SECRET.search(text) or re.search(
+            r'(?i)[{}<>\x60"“”]|ignore previous|system prompt|\b(?:request|response|reply|assistant|user|prompt)\s*[:—-]',text):
+        return False
+    parts = re.split(r"(?<=[.!?])\s+|(?<=[。！？])\s*",text)
+    if len([part for part in parts if part])>2 or text[-1] not in ".!?。！？":
+        return False
+    def words(value):
+        return re.findall(r"\w+",value.casefold())
+    summary = words(text)
+    if not summary:
+        return False
+    for key in ("request","answer"):
+        source = words(exchange[key])
+        if not source:
+            continue
+        size = min(8,len(source),len(summary))
+        passages = {tuple(summary[i:i+size]) for i in range(len(summary)-size+1)}
+        if any(tuple(source[i:i+size]) in passages for i in range(len(source)-size+1)):
+            if size>=3 or len(summary)==size:
+                return False
+    return True
+
+
+def file_summary(revisions):
+    # No contents, absolute paths, hashes or raw command arguments go into the note.
+    names = []
+    for path,revision in revisions.items():
+        if (SECRET.search(path) or Path(path).is_absolute() or ".." in Path(path).parts
+                or re.search(r"[\x00-\x1f<>]",path)):
+            continue
+        names.append(path+(" (deleted)" if revision is None else ""))
+    detail = ", ".join(names[:12])
+    if len(names)==len(revisions) and len(names)<=12 and len(detail)<=600:
+        return detail
+    count = "one file" if len(revisions)==1 else f"{len(revisions)} files"
+    return count+(" including "+detail[:600]+"..." if detail else "")
+
+
 class Memory:
     def __init__(self, data):
         folder = data/"memory"
@@ -223,6 +280,8 @@ class Memory:
                 AND origin=? AND digest=?""", (scope,target,sid,origin,digest)).fetchone()
             if duplicate and duplicate[0] != key:
                 if origin != "User":
+                    if origin in ("Exchange","Merge","Snippet"):
+                        self.db.execute("UPDATE notes SET updated=? WHERE id=?", (time.time(),duplicate[0]))
                     return duplicate[0]
                 raise ValueError("That note already exists.")
             if key is not None:
@@ -284,6 +343,80 @@ class Memory:
             budget -= len(encoded.encode())+2
         return "["+",".join(entries)+"]" if entries else ""
 
+    def can_learn(self,prompt=""):
+        return (self.setting("enabled") and self.setting("automatic")
+                and not NO_LEARNING.search(prompt) and not SECRET.search(prompt))
+
+    def exchange(self,s,prompt,reply,*,external=False,edited=False):
+        if not self.can_learn(prompt):
+            return
+        request = summary_source(prompt,1600)
+        if not request:
+            return
+        answer = summary_source(reply,3200)
+        code = FENCE.search(re.sub(r"(?is)<think\b.*?(?:</think>|$)","",reply))
+        if code and not SECRET.search(reply):
+            language = code.group(1) or "code"
+            if not external and not edited and s.folder and self.setting("sharing"):
+                self.put(s,"Project",f"Proposed {language} example in chat. "+answer[:180],origin="Snippet")
+            answer = answer or f"A {language} example was provided in chat."
+        if answer:
+            return dict(request=request,answer=answer,sandbox=edited,external=external)
+
+    def save_summary(self,s,exchange,text):
+        if not self.can_learn(exchange["request"]):
+            return
+        text = " ".join(text.split()) if isinstance(text,str) else ""
+        if not valid_summary(text,exchange):
+            raise ValueError("No safe one- or two-sentence paraphrase was returned.")
+        # Preserve longer-lived preferences and plans without copying their source sentences.
+        durable = PERSONAL.match(exchange["request"]) or TASK.search(exchange["answer"])
+        self.put(s,"Agent",text,origin="Personal" if durable else "Exchange")
+        with self.db:
+            self.db.execute("""DELETE FROM notes WHERE id IN (
+                SELECT id FROM notes WHERE sid=? AND origin='Exchange'
+                ORDER BY updated DESC,id DESC LIMIT -1 OFFSET 3)""",(s.id,))
+
+    def activity_scope(self):
+        return "Project" if self.setting("sharing") else "Agent"
+
+    def sandbox_files(self,s):
+        row = self.db.execute("SELECT dependencies FROM notes WHERE sid=? AND origin='Sandbox'",
+                              (s.id,)).fetchone()
+        return json.loads(row[0]) if row and row[0] else {}
+
+    def snapshot(self,s,revisions):
+        """Replace the working-copy summary and invalidate claims about superseded edits."""
+        with self.db:
+            self.db.execute("DELETE FROM notes WHERE sid=? AND origin='Sandbox'",(s.id,))
+            rows = self.db.execute("SELECT id,dependencies FROM notes WHERE sid=? AND dependencies IS NOT NULL",
+                                   (s.id,)).fetchall()
+            for row in rows:
+                if any(k not in revisions or revisions[k]!=v for k,v in json.loads(row["dependencies"]).items()):
+                    self.db.execute("DELETE FROM notes WHERE id=?",(row["id"],))
+        if revisions and self.can_learn():
+            self.put(s,self.activity_scope(),"Sandbox changes to "+file_summary(revisions),
+                     origin="Sandbox",dependencies=revisions)
+
+    def record_merge(self,s,revisions,parent=None):
+        """A child merge only moves edits into a second sandbox."""
+        if not revisions:
+            return
+        remaining = {k:v for k,v in self.sandbox_files(s).items() if k not in revisions}
+        with self.db:
+            self.db.execute("DELETE FROM notes WHERE sid=? AND origin='Sandbox'",(s.id,))
+        self.merged(s.id,revisions)
+        if remaining and self.can_learn():
+            self.put(s,self.activity_scope(),"Sandbox changes to "+file_summary(remaining),
+                     origin="Sandbox",dependencies=remaining)
+        if not self.can_learn():
+            return
+        if s.parent_id:
+            if parent and parent.id==s.parent_id:
+                self.snapshot(parent,self.sandbox_files(parent) | revisions)
+        else:
+            self.put(s,self.activity_scope(),"Merged into the project — "+file_summary(revisions),origin="Merge")
+
     def learn(self, s, reply, changes, *, prompt=""):
         if not self.setting("enabled") or not self.setting("automatic") or not s.folder:
             return []
@@ -291,7 +424,9 @@ class Memory:
             return []
         # An implementation note is only eligible for confirmation when every
         # file it references has been merged at the recorded revision.
-        shared = self.setting("sharing")
+        # Private learning goes through the paraphraser, never literal extraction.
+        if not self.setting("sharing"):
+            return []
         existing = {r["digest"] for r in self.list(s)}
         saved = []
         for origin, candidates in (("Conversation", facts(prompt, user=True)), ("Agent", facts(reply))):
@@ -299,11 +434,12 @@ class Memory:
                 digest = signature(text)
                 if digest in existing:
                     continue  # Do not re-learn a private or pending note from an echo.
-                scope = "Agent" if not shared or PERSONAL.match(text) or TASK.search(text) else "Project"
+                if PERSONAL.match(text) or TASK.search(text):
+                    continue
                 pending = dependencies(text,origin,changes)
-                self.put(s,scope,text,origin=origin,dependencies=pending)
+                self.put(s,"Project",text,origin=origin,dependencies=pending)
                 existing.add(digest)
-                saved.append((scope,bool(pending)))
+                saved.append(("Project",bool(pending)))
                 if len(saved) == 3:
                     return saved
         return saved

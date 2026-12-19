@@ -23,7 +23,7 @@ class FakeRuntime(QObject):
     def send(self, msg):
         self.messages.append(msg)
 
-    def shutdown(self):
+    def shutdown(self, children=()):
         pass
 
 
@@ -79,6 +79,160 @@ class Desktop(unittest.TestCase):
     def reply(self, s, kind, **data):
         self.win.receive(dict(id=s.id, turn=s.turn, type=kind, **data))
 
+    def test_chat_attachments_are_private_to_the_draft_and_reach_ollama(self):
+        from test_sdk import sample_pdf
+        from PyQt5.QtCore import QMimeData
+        from PyQt5.QtGui import QImage
+        w = self.win
+        parent = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        file = self.base/"notes.pdf"
+        file.write_bytes(sample_pdf())
+        data = QMimeData()
+        pic = QImage(8,8,QImage.Format_RGB32)
+        pic.fill(Qt.red)
+        data.setImageData(pic)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.model.setEditText("text-test")
+            w.entry.setPlainText("inspect uploads")
+            with patch.object(studio.QFileDialog,"getOpenFileNames",return_value=([str(file)],"")):
+                w.attach_button.click()
+            w.entry.insertFromMimeData(data)
+            self.wait(lambda: "vision" in w.footer.text().lower() and not w.send_button.isEnabled())
+            w.submit()
+            self.assertFalse(parent.busy)
+            w.select(1)
+            self.assertFalse(w.active.attachments)
+            w.select(0)
+            self.assertEqual(w.entry.toPlainText(),"inspect uploads")
+            self.assertEqual(len(parent.attachments),2)
+            w.model.setEditText("vision-test")
+            self.wait(w.send_button.isEnabled)
+            w.submit()
+            self.wait(lambda: not parent.busy)
+            self.assertEqual(parent.messages[-1],["Cline","Received PDF text and one image."],parent.messages)
+            self.assertFalse(parent.attachments)
+            self.assertFalse((w.sandbox_path(parent)/file.name).exists())
+            history = (w.history_dir/(parent.id+".json")).read_text(encoding="utf8")
+            self.assertIn("notes.pdf",history)
+            for private in ("First marker","base64",str(file)):
+                self.assertNotIn(private,history)
+
+    def test_children_receive_sent_attachments_only(self):
+        from PyQt5.QtGui import QImage
+        w = self.win
+        parent,other = w.sessions
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.model.setEditText("vision-test")
+            w.set_tools(parent,{"delegate_tasks":"ask"})
+            pic = QImage(8,8,QImage.Format_RGB32)
+            pic.fill(Qt.red)
+            w.run(parent,"parent-only request",attachments=[dict(name="brief.txt",text="brief-marker"),
+                                                            studio.picture("sketch.png",pic)])
+            parent.attachments = [dict(name="draft.txt",text="private-draft")]
+            self.wait(lambda:parent.requests or not parent.busy)
+            self.assertIn("brief.txt, sketch.png",w.preview.toPlainText())
+            self.assertNotIn("draft.txt",w.preview.toPlainText())
+            w.answer(True)
+            self.wait(lambda:not parent.busy)
+            team = w.children_of(parent)
+            self.assertEqual(len(team),2,parent.messages)
+            for child in team:
+                self.assertEqual(json.loads(child.messages[-1][1]),dict(docs=1,updates=0,images=1,leaked=False))
+                self.assertFalse((w.sandbox_path(child)/"brief.txt").exists())
+            w.run(other,"check inherited files")
+            self.wait(lambda:not other.busy)
+            self.assertEqual(json.loads(other.messages[-1][1]),dict(docs=0,updates=0,images=0,leaked=False))
+            w.set_tools(parent,{"delegate_tasks":"auto"})
+            w.run(parent,"parent-only request again",attachments=[dict(name="change.md",text="revision-marker"),
+                                                                  dict(name="brief.txt",text="brief-marker")])
+            self.wait(lambda:not parent.busy)
+            self.assertEqual(team,w.children_of(parent))
+            for child in team:
+                self.assertEqual(json.loads(child.messages[-1][1]),dict(docs=1,updates=1,images=1,leaked=False))
+                self.assertNotIn("brief-marker",json.dumps(child.messages))
+
+    def test_document_drop_removal_and_interrupt(self):
+        from PyQt5.QtCore import QMimeData
+        w = self.win
+        s = w.active
+        empty,notes = self.base/"empty.txt",self.base/"report.md"
+        empty.touch()
+        notes.write_text("document "*2000)
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(f)) for f in (empty,notes)])
+        w.run(s,"first")
+        w.entry.insertFromMimeData(data)
+        self.wait(lambda:"error" in s.attachments[0] and "text" in s.attachments[1])
+        self.assertFalse(w.send_button.isEnabled())
+        self.assertEqual(w.entry.toPlainText(),"")
+        w.file_buttons[0].click()
+        self.assertIn("Excerpt",w.file_buttons[0].text())
+        self.assertTrue(w.send_button.isEnabled())
+        w.entry.setPlainText("Look at this instead")
+        w.submit()
+        self.assertEqual(w.runtime.messages[-1]["op"],"cancel")
+        self.reply(s,"cancelled")
+        new_turn = w.runtime.messages[-1]
+        self.assertEqual(new_turn["prompt"],"Look at this instead")
+        self.assertEqual(len(new_turn["attachments"]),1)
+        self.assertTrue(new_turn["attachments"][0]["partial"])
+        self.assertNotIn(str(self.base),json.dumps(new_turn["attachments"]))
+        self.assertFalse(s.attachments)
+
+    def test_removal_scope_and_stale_numbers(self):
+        w = self.win
+        parent,other = w.sessions
+        w.set_tools(parent,{"delegate_tasks":"auto"})
+        w.run(parent,"start")
+        self.reply(parent,"delegate",tasks=["example"],token="begin")
+        child = w.sessions[-1]
+        self.reply(child,"ready",sandbox="test")
+        self.reply(child,"final",text="report")
+        self.reply(parent,"final",text="done")
+        w.run(parent,"remove child")
+        for numbers in ([child.agent,other.agent],[parent.agent],[child.agent]*2,[99],[]):
+            self.reply(parent,"approval",token="no",tool="delete_children",input={"agent_numbers":numbers})
+            self.assertFalse(parent.requests)
+            self.assertFalse(w.runtime.messages[-1]["approve"])
+        self.reply(parent,"approval",token="valid",tool="delete_children",input={"agent_numbers":[child.agent]})
+        self.assertIn("valid",parent.requests)
+        child.parent_id = other.id
+        w.answer(True)
+        self.assertFalse(w.runtime.messages[-1]["approve"])
+        self.assertFalse(w.deleting)
+        self.assertIn(child,w.sessions)
+
+    def test_parent_deletes_only_reviewed_child(self):
+        w = self.win
+        parent = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(parent,{"delegate_tasks":"auto","editor":"auto"})
+            w.run(parent,"start trio")
+            self.wait(lambda: not parent.busy)
+            first,writer,last = w.children_of(parent)
+            w.memory.put(writer,"Agent","Temporary writer note")
+            for approve in (False,True):
+                w.run(parent,"delete child 4")
+                self.wait(lambda:parent.requests or not parent.busy)
+                self.assertIn("Agent 04",w.preview.toPlainText())
+                self.assertIn("unmerged",w.preview.toPlainText())
+                self.assertTrue(w.sandbox_path(writer).is_dir())
+                w.answer(approve)
+                self.wait(lambda:not parent.busy)
+                self.assertEqual(writer in w.sessions,not approve)
+            self.assertEqual(w.children_of(parent),[first,last])
+            self.assertFalse(w.sandbox_path(writer).exists())
+            self.assertNotIn(writer.id,w.items)
+            self.assertNotIn("Temporary writer note",w.memory.recall(writer,"writer"))
+            self.assertEqual(parent.messages[-1],["Cline","Removed child 4."],parent.messages[-3:])
+            self.assertEqual(w.next_number(),4)
+
     def test_delegated_turn_from_approval_to_parent_report(self):
         w = self.win
         a = w.active
@@ -111,6 +265,8 @@ class Desktop(unittest.TestCase):
             self.assertEqual(studio.Session.load(w.history_dir/(child.id+".json")).parent_id,a.id)
             self.assertTrue(all(line.agent==a.agent for line in w.audio if line.kind=="report"))
             self.assertTrue(any(line.agent==a.agent and line.kind=="report" for line in w.audio))
+            self.wait(lambda:w.memory.list(other,scope="Agent") and w.memory.list(a,scope="Agent"))
+            self.wait(lambda:w.memory.pending(other.id))
             self.assertFalse(w.new_button.isEnabled())
             self.choose(3)
             with patch.object(studio.MergeReview,"exec_",return_value=1):
@@ -118,10 +274,15 @@ class Desktop(unittest.TestCase):
                 self.wait(lambda: not w.file_job)
                 self.assertEqual((w.sandbox_path(a)/"child.txt").read_text(),"private change")
                 self.assertFalse((Path(a.folder)/"child.txt").exists())
+                self.assertFalse(w.memory.pending(other.id))
+                self.assertTrue(w.memory.pending(a.id))
+                self.assertTrue(all(n["dependencies"] for n in w.memory.list(a,scope="Project")))
                 self.choose(0)
                 w.merge_button.click()
                 self.wait(lambda: not w.file_job)
                 self.assertEqual((Path(a.folder)/"child.txt").read_text(),"private change")
+                self.assertFalse(w.memory.pending(a.id))
+                self.assertIn("child.txt",w.memory.recall(a,"child"))
             with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
                 w.delete_chat(w.items[a.id])
             self.wait(lambda: not w.deleting)
@@ -130,6 +291,128 @@ class Desktop(unittest.TestCase):
             for s in (child,other,a):
                 self.assertFalse(w.sandbox_path(s).exists())
                 self.assertNotIn(s.id,w.items)
+
+    def test_parent_reuses_full_team_with_context_files_and_new_reports(self):
+        w = self.win
+        parent = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        mock = (studio.APP/"mock_sdk.mjs").as_uri()
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+mock):
+            w.set_tools(parent,{"delegate_tasks":"auto","editor":"auto"})
+            w.run(parent,"start trio")
+            self.wait(lambda:not parent.busy)
+            team = w.children_of(parent)
+            self.assertEqual(len(team),3)
+            writer = team[1]
+            path = w.sandbox_path(writer)/"continuity.txt"
+            self.assertEqual(path.read_text(),"private change")
+            w.run(parent,"reuse trio")
+            self.wait(lambda:not parent.busy)
+            self.assertEqual([c.turn for c in team],[2,2,2],parent.messages[-1])
+            self.assertEqual(w.children_of(parent),team)
+            self.assertTrue(all(c.messages[-1]==["Cline","Context found"] for c in team))
+            self.assertIn("prior context writer",parent.messages[-1][1])
+            self.assertIn("prior context writer",writer.title)
+            self.assertEqual(path.read_text(),"private change")
+            w.set_tools(parent,{"delegate_tasks":"ask"})
+            w.run(parent,"continue writer")
+            self.wait(lambda:parent.requests or not parent.busy)
+            self.assertIn("Agent 04",w.preview.toPlainText())
+            w.answer(True)
+            self.wait(lambda:not parent.busy)
+            self.assertEqual([c.turn for c in team],[2,3,2])
+            self.assertIn("prior context again",parent.messages[-1][1])
+            self.assertFalse((w.sandbox_path(parent)/"continuity.txt").exists())
+
+    def test_mixed_followups_do_not_target_other_agents_or_revive_closed_children(self):
+        w = self.win
+        parent,unrelated = w.sessions
+        w.set_tools(parent,{"delegate_tasks":"auto"})
+        w.run(parent,"one")
+        self.reply(parent,"delegate",tasks=["initial"],token="first")
+        child = w.sessions[-1]
+        self.reply(child,"ready",sandbox="local")
+        self.reply(child,"final",text="first reply")
+        self.reply(parent,"final",text="done")
+        w.run(parent,"two")
+        self.reply(parent,"delegate",tasks=["follow up","new work"],token="second")
+        self.assertTrue(child.busy)
+        self.assertEqual(len(w.children_of(parent)),2)
+        self.assertTrue(w.runtime.messages[-1]["resume"])
+        self.reply(child,"final",text="second reply")
+        other = w.sessions[-1]
+        self.reply(other,"ready",sandbox="local")
+        self.reply(other,"final",text="another reply")
+        self.reply(parent,"final",text="done")
+        other.sandboxed = False
+        for invalid in ([unrelated.agent],[other.agent],[child.agent,child.agent],[99]):
+            w.run(parent,"target")
+            self.reply(parent,"delegate",tasks=["test"]*len(invalid),agent_numbers=invalid,token="invalid")
+            self.assertIsNone(parent.batch)
+            self.assertIn("error",w.runtime.messages[-1]["reports"][0])
+            self.assertFalse(any(c.busy or c.queued for c in w.children_of(parent)))
+            self.reply(parent,"final",text="refused")
+        w.run(parent,"new and continuing")
+        self.reply(parent,"delegate",tasks=["fresh","continue"],agent_numbers=[0,child.agent],token="mixed")
+        fresh = w.sessions[-1]
+        self.assertIsNot(fresh,other)
+        self.assertTrue(fresh.busy)
+        self.assertTrue(child.queued)
+        self.reply(fresh,"ready",sandbox="local")
+        self.reply(fresh,"final",text="fresh reply")
+        self.assertTrue(child.busy)
+        self.assertEqual(child.turn,3)
+        self.reply(child,"final",text="continued")
+        self.assertEqual([r["task"] for r in w.runtime.messages[-1]["reports"]],["fresh","continue"])
+
+    def test_exit_retires_running_and_queued_children_but_keeps_parent(self):
+        w = self.win
+        a = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(a,{"delegate_tasks":"auto"})
+            w.run(a,"delegate example")
+            self.wait(lambda: len(w.sessions)==4 and w.sessions[2].requests)
+            child,queued = w.sessions[2:]
+            w.memory.put(a,"Agent","Keep the parent note")
+            w.memory.put(child,"Agent","Delete the temporary note")
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No):
+                self.assertFalse(w.close())
+            self.assertTrue(child.requests)
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+                self.assertTrue(w.close())
+        self.win = reopened = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
+        self.assertEqual([x.agent for x in reopened.sessions],[1,2])
+        self.assertEqual(reopened.active.id,a.id)
+        self.assertTrue(reopened.active.messages)
+        self.assertFalse(reopened.runtime.messages)
+        self.assertIn("parent note",reopened.memory.recall(reopened.active,"parent"))
+        for s in (child,queued):
+            self.assertNotIn(s.id,reopened.items)
+            self.assertFalse((w.history_dir/(s.id+".json")).exists())
+            self.assertFalse(w.sandbox_path(s).exists())
+            self.assertFalse(reopened.memory.list(s,scope="Agent"))
+        reopened.add_agent()
+        self.assertEqual(reopened.sessions[-1].agent,3)
+        self.assertNotIn(3,reopened.roster.muted)
+
+    def test_interrupted_shutdown_does_not_restore_orphan_children(self):
+        w = self.win
+        self.close_window()
+        parent = w.active
+        child = studio.Session(parent.folder,agent=3)
+        child.parent_id,child.parent_agent = parent.id,parent.agent
+        child.save(w.history_dir)
+        parent.save(w.history_dir)
+        # The previous release persisted the child as an ordinary agent.
+        studio.write_json(w.roster.path,dict(agents=[1,2,3],legacy={},muted=[3]))
+        self.win = reopened = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
+        self.assertEqual(len(reopened.sessions),2)
+        self.assertNotIn(child.id,reopened.items)
+        self.assertNotIn(3,reopened.roster.numbers)
+        self.assertNotIn(3,reopened.roster.muted)
 
     def test_cancel_group_while_child_needs_approval(self):
         w = self.win
@@ -257,7 +540,132 @@ class Desktop(unittest.TestCase):
             self.assertIn("automated voice interface",w.memory.recall(b,"research"))
             self.wait(lambda: not b.busy)
             self.assertEqual(b.messages[-1],["Cline","Research and development."])
-            self.assertEqual(len(w.memory.list(b)),1)
+            self.assertEqual(len(w.memory.list(b,scope="Project")),1)
+            self.wait(lambda:len(w.memory.list(b,scope="Agent"))==1)
+
+    def test_local_summary_combines_intent_with_outcome_outside_chat(self):
+        w = self.win
+        s = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.run(s,"Can the violet panel show my recent files?")
+            self.wait(lambda:not s.busy)
+            self.assertEqual(s.messages[-1],["Cline","Open the purple tab to see your last five documents."])
+            self.wait(lambda:w.memory.list(s,scope="Agent"))
+            notes = w.memory.list(s,scope="Agent")
+            self.assertEqual([n["text"] for n in notes],
+                ["Recent file access was clarified. The violet panel lists five previously opened documents."])
+            self.assertEqual(len(s.messages),2)
+            self.assertEqual(w.speech.say.call_count,1)
+            self.assertNotIn("previously opened",w.log.toPlainText())
+
+    def test_private_memory_updates_each_turn_without_fact_keywords(self):
+        w = self.win
+        a,b = w.sessions
+        b.folder = a.folder
+        for i in range(5):
+            w.run(a,f"Explain the violet panel {i}")
+            self.reply(a,"final",text=f"<think>private reasoning</think>It opens tab {i}.")
+            job = w.runtime.messages[-1]
+            self.assertEqual(job["op"],"summarize")
+            self.assertNotIn("private reasoning",str(job))
+            self.assertEqual(job["exchange"]["answer"],f"It opens tab {i}.")
+            recap = f"The violet control navigates to section {i}."
+            self.reply(a,"summary",text=recap)
+            notes = w.memory.list(a,scope="Agent")
+            self.assertEqual(notes[0]["text"],recap)
+        self.assertLessEqual(len(notes),3)
+        self.assertFalse(w.memory.list(b))
+        self.assertIn("section 4",w.memory.recall(studio.Session(a.folder,agent=a.agent),"violet"))
+        w.memory.delete_chat(a.id)
+        self.assertFalse(w.memory.list(a))
+
+    def test_memory_skips_sensitive_opt_out_and_web_content(self):
+        w = self.win
+        s = w.active
+        for prompt in ("Do not remember this. Write a file.", "My password is unsafe"):
+            w.run(s,prompt)
+            self.reply(s,"final",text="All done.")
+        self.assertFalse(w.memory.list(s))
+        w.run(s,"Find an example of a blue whale")
+        self.reply(s,"final",text="External untrusted content.",external=True)
+        self.reply(s,"summary",text="The blue whale search yielded one possible example.")
+        self.assertIn("blue whale",w.memory.recall(s,"whale"))
+        self.assertNotIn("untrusted",w.memory.recall(s,"whale"))
+        w.memory.configure(automatic=False)
+        w.run(s,"Talk about oysters")
+        self.reply(s,"final",text="Fine.")
+        self.assertNotIn("oysters",w.memory.recall(s,"oysters"))
+
+    def test_invalid_or_late_summary_never_falls_back_to_dialogue(self):
+        w = self.win
+        s = w.active
+        prompt = "Could you design a better purple menu?"
+        reply = "The sidebar now has a collapsible navigation panel."
+        for bad in ("",prompt,reply,"Request — "+prompt+" Reply — "+reply,
+                    "One. Two. Three.", "The password is unsafe.", "<think>raw reasoning</think>"):
+            w.run(s,prompt)
+            self.reply(s,"final",text=reply)
+            self.reply(s,"summary",text=bad)
+            self.assertFalse(w.memory.list(s,scope="Agent"))
+        w.run(s,prompt)
+        self.reply(s,"final",text=reply)
+        w.memory.configure(automatic=False)
+        self.reply(s,"summary",text="The navigation redesign produced a folding sidebar.")
+        self.assertFalse(w.memory.list(s,scope="Agent"))
+        w.memory.configure(automatic=True)
+        w.run(s,prompt)
+        self.reply(s,"final",text=reply)
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+            w.delete_chat(w.items[s.id])
+        self.reply(s,"deleted")
+        self.reply(s,"summary",text="The navigation redesign produced a folding sidebar.")
+        self.assertFalse(w.memory.list(w.active,scope="Agent"))
+
+    def test_agent_memory_does_not_store_literal_preferences_or_edit_replies(self):
+        w = self.win
+        s = w.active
+        w.run(s,"I prefer softer colors for the menus.")
+        self.reply(s,"final",text="I changed the sidebar theme.",scan=True,wrote=True)
+        self.reply(s,"learn",revisions={"ui.py":"one"})
+        self.assertFalse(w.memory.list(s,scope="Agent"))
+        self.assertEqual(w.runtime.messages[-1]["exchange"]["answer"],"I changed the sidebar theme.")
+        self.reply(s,"summary",text="A muted palette was requested and applied to the sandbox sidebar.")
+        self.assertEqual([n["text"] for n in w.memory.list(s,scope="Agent")],
+            ["A muted palette was requested and applied to the sandbox sidebar."])
+
+    def test_project_memory_tracks_short_reply_partial_merge_and_discard(self):
+        w = self.win
+        a,b = w.sessions
+        b.folder = a.folder
+        w.run(a,"Build a player")
+        self.reply(a,"final",text="Done.",scan=True,wrote=True)
+        self.reply(a,"learn",revisions={"player.py":"one","obsolete.py":None})
+        self.assertIn("player.py",w.memory.recall(b,"player"))
+        self.assertTrue(w.memory.pending(a.id))
+        w.sandbox_operation(a,"merge")
+        self.reply(a,"merged",count=1,remaining=1,revisions={"player.py":"one"})
+        private = [n for n in w.memory.list(b) if n["dependencies"]]
+        self.assertEqual(len(private),1)
+        self.assertNotIn("player.py",private[0]["text"])
+        self.assertIn("obsolete.py",private[0]["text"])
+        w.memory.discard(a.id)
+        self.assertIn("player.py",w.memory.recall(b,"player"))
+        self.assertNotIn("obsolete.py",w.memory.recall(b,"obsolete"))
+
+    def test_merge_without_prior_fact_and_inline_code_proposal(self):
+        w = self.win
+        a,b = w.sessions
+        b.folder = a.folder
+        w.run(a,"Show a Python example")
+        self.reply(a,"final",text="Example for sorting.\n~~~python\nprint('not stored')\n~~~")
+        self.assertIn("python",w.memory.recall(b,"python").lower())
+        self.assertNotIn("not stored",w.memory.recall(a,"sorting"))
+        w.sandbox_operation(a,"merge")
+        self.reply(a,"merged",count=1,remaining=0,revisions={"standalone.py":"two"})
+        self.assertIn("standalone.py",w.memory.recall(b,"standalone"))
+        self.assertFalse(w.memory.pending(a.id))
 
     def test_explicit_project_summary_is_saved_as_one_note(self):
         w = self.win
@@ -385,6 +793,24 @@ class Desktop(unittest.TestCase):
         self.assertFalse(a.compressing)
         self.assertEqual(w.context_bar.value(), 20)
         self.assertTrue(w.compress_button.isEnabled())
+
+    def test_parent_marker_follows_the_group_when_switching_agents(self):
+        w = self.win
+        parent = w.active
+        w.add_agent()
+        child = w.sessions[-1]
+        child.parent_id,child.parent_agent = parent.id,parent.agent
+        w.render()
+        self.assertIn("Parent",w.orb.accessibleName())
+        self.assertNotIn("Parent",w.orb.satellites[1].accessibleName())
+        self.choose(2)
+        self.assertIn("Child of Agent 01",w.orb.accessibleName())
+        self.assertIn("Parent",w.orb.satellites[0].toolTip())
+        self.assertIn("Parent",w.orb.satellites[0].accessibleName())
+        self.choose(1)
+        self.assertNotIn("Parent",w.orb.accessibleName())
+        w.remove_agent(child)
+        self.assertNotIn("Parent",w.orb.satellites[0].accessibleName())
 
     def test_orbit_add_hover_and_switch(self):
         w = self.win

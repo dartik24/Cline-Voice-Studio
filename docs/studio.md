@@ -1,6 +1,6 @@
 # Studio guide
 
-[Installation and first task](../README.md#install-on-windows)
+[Install](../README.md#install-on-windows) | [Update](../README.md#updating-an-existing-checkout) | [Attachments](#chat-attachments) | [Child agents](#delegating-work) | [Sandboxes](#private-sandboxes) | [Context](#context-usage) | [Memory](#persistent-memory) | [Approvals](#tool-approvals)
 
 ## Using Studio
 
@@ -12,17 +12,52 @@
 6. **Interrupt** stops the current turn and sends your correction after the turn stops. **Cancel task** stops work without a follow-up. **Proceed while running** asks the SDK to detach a foreground command when supported. Cancellation cannot undo changes already made.
 7. **Recent sessions** shows the agent number and color for each chat. Click a chat to open it on its own agent. Wait for that agent to finish before opening an older chat on it. Studio restores the most recent conversation per agent at startup without starting a new task. Older records without agent IDs are labeled **Legacy** and each gets a separate shape. Their original identities are unknown. Studio stores chat and SDK state locally in `%LOCALAPPDATA%\ClineVoiceStudio`. History can contain sensitive prompts and tool output. Opening a conversation does not replay old audio.
 
-Agents can work concurrently. Ollama may queue generations depending on memory and its parallel request settings. Studio leaves those settings unchanged. Closing Studio stops active agents.
+Independent agents can work concurrently. Ollama may queue generations depending on memory and its parallel request settings. Studio leaves those settings unchanged. A parent runs its children sequentially. Closing Studio stops active agents.
+
+## Chat attachments
+
+Click **Attach** beside the message box, drop files into it, or paste a screenshot with **Ctrl+V**. Add a typed or spoken question and send. Sending files alone asks the model to describe them. Each agent keeps its own attachments while you switch between drafts. Click a filename with **×** to remove it before sending.
+
+Attach up to four files per message, each up to 32 MiB.
+
+* **Documents** work with text models. Studio extracts up to 12,000 characters per file locally. It reads embedded text from the first 50 PDF pages, 100 nonempty DOCX paragraphs, 15 PPTX slides or 100 rows and 32 columns of the first XLSX sheet. It also reads UTF-8 TXT, Markdown, CSV, TSV, JSON and LOG files. **Excerpt** warns that part of a document may be omitted. For a scan, attach page images or a searchable PDF.
+* **Images** can be PNG, JPEG, WebP or BMP, up to 32 megapixels. Studio scales the longest side to at most 1,600 pixels. Send stays disabled until Ollama reports vision support for the selected model. Change the model before the first turn, or start a new chat with a vision model if the current chat is locked to a text model.
+
+Attachments go to the selected model as part of your message. Selecting a file grants access to its contents for this conversation, without adding it to the sandbox or granting access to its folder. Studio displays filenames in the transcript. Cline can retain attachment contents in its session history. Answers and memory summaries may mention what the model learned from a file.
+
+### Sharing files with children
+
+Send attachments to the parent and refer to them by name when delegating. For example, “Have one child review brief.pdf and another compare it with sketch.png.” With **Ask first** enabled, the approval preview lists the shared filenames. Auto-approved delegation shares the same files.
+
+| What you send or change | What a child receives |
+| --- | --- |
+| A document sent to the parent | The extracted text, including the same excerpt limits the parent sees. |
+| A screenshot sent to the parent | The image if the child's model supports vision. A text-only child can still read the documents. |
+| A later attachment in the same parent chat | New and returning children see it on their next request. Studio can also recover sent attachments from the saved parent conversation after restart. |
+| A draft, a file sent to a sibling or a file sent to an independent agent | These stay separate from the parent's shared attachments. |
+| A file in the parent's sandbox | A new child gets a working copy at creation. Existing child copies do not sync automatically. |
+
+Shared attachments use part of each child's context window on every request. **Compress** keeps the shared files available. If large attachments leave too little space for a task, start a new parent chat with only the relevant files. For specific page ranges or an editable file, add the original to the parent's working copy before creating the child and use the [document readers](#reading-documents).
 
 ## Delegating work
 
 1. Choose the agent that should coordinate the work. In **Act**, open **Tools and approvals**, enable **Delegate tasks** and save. This is off by default. Leave approval on **Ask first** to review assignments before Studio creates children.
-2. Try “Delegate two tasks. Have one child inspect the folder structure and the other review the tests. Summarize their findings.” The model decides whether to call the tool. It can submit one batch per turn, with up to three open children per parent chat. End old child tasks to free space.
-3. Each child gets the parent's model, its own conversation and a copy of the parent's current sandbox when its turn starts. Children run one at a time within a group. They receive their assignment, relevant project and global memory, and their own notes. They do not inherit the entire parent transcript or private notes. Children cannot delegate or run global commands. Other tool restrictions and auto-approvals follow the parent. Change these on the parent.
-4. Animated lines connect children to the parent. Select a numbered shape to inspect its assignment or interrupt running work. An amber ring indicates a request for approval. Child replies start muted. The parent announces approval requests and receives a report of up to 4,000 characters per child. Expand the status rows in the parent chat or open each child for its full reply. Automatic memory learning skips delegated turns and child replies.
+2. Try “Delegate two tasks. Have one child inspect the folder structure and the other review the tests. Summarize their findings.” The model decides whether to call the tool. It can submit one batch per turn, with up to three open children per parent chat. In later prompts, ask it to continue with the same children or name one by number. For example, “Have Agent 04 continue its test review and suggest two more cases.” The approval preview shows which child will handle each assignment.
+3. A new child gets the parent's model, its own conversation and a copy of the parent's current sandbox when it starts. A returning child keeps its existing conversation and working copy, including unmerged edits. Later changes in the parent sandbox do not automatically appear in that copy. Children run one at a time within a group. They receive their assignment, relevant project and global memory, and their own notes. They do not inherit the entire parent transcript or private notes. Children cannot delegate or run global commands. Other tool restrictions and auto-approvals follow the parent. Change these on the parent.
+4. Look for the gold crown to find the parent. When centered, it also carries a **PARENT** label. Glowing lines connect it to its children. Select a numbered shape to inspect its assignment or interrupt running work. An amber ring indicates a request for approval. Child replies start muted. The parent announces approval requests and receives a report of up to 4,000 characters per child. Expand the status rows in the parent chat or open each child for its full reply.
 5. After the group finishes, select a child and click **To parent...** to review its changes. Accepted files go into the parent sandbox. Conflicting files stay blocked. Repeat for the other children. Ask the parent to inspect or test the combined files. Only the parent's **Merge...** applies the changes to your original project.
 
-Use **Cancel task** on a child to stop that assignment or **Cancel group** on the waiting parent to stop the batch. Cancelling or ending the parent task removes its sandbox and all linked child sandboxes after confirmation. Closing Studio also discards unmerged files. Child chats remain available for review. Deleting a parent chat removes its children, their chats and their private memory.
+Studio gives the parent a current list of its open children and their latest assignments. By default, **Delegate tasks** reuses idle children in roster order and creates new ones for any remaining work. The parent can also request a fresh child if there is room. To free a slot, review and merge the child's work first, then end its task.
+
+### Removing child agents
+
+To remove children, select the parent in **Act** with **Delegate tasks** enabled. After the group finishes, say or type “Delete child Agent 04” or “Delete all your child agents.” When the model calls the deletion tool, Studio lists the targeted children and their assignments. Check the numbers before choosing **Delete permanently**. Deletion always requires your approval, including when delegation is auto-approved. **Reject** keeps the children and their work.
+
+The parent can remove only its own idle children. Deletion clears their chats, saved Cline context, private notes and sandbox files. **Merge any work you want to keep first.** Files already merged into the parent and reports in the parent chat remain. Deleted agent numbers become available again.
+
+Use **Cancel task** on a child to stop that assignment or **Cancel group** on the waiting parent to stop the batch. Cancelling or ending the parent task removes its sandbox and all linked child sandboxes after confirmation. Deleting a parent chat removes its children, their chats and their private memory.
+
+**Children last only until Studio closes.** Review child conversations and merge any files you want to keep through both merge steps before exiting. Confirming exit stops queued and running children and removes their chats, SDK sessions, sandboxes and private notes. Independent agents, parent conversations, completed reports in parent chats and files merged into the original project remain. After an interrupted shutdown, Studio skips old children on startup and retries cleanup on the next confirmed exit.
 
 ## Private sandboxes
 
@@ -72,7 +107,7 @@ Click **Memory** by the logo to see notes available for the selected agent, chat
 - **Remember that this project uses SQLite** saves a project note. You can also specify **for this agent**.
 - **Recall SQLite** opens matching notes. **Forget SQLite** also opens the matches. Select a note and confirm **Delete** so a transcription error cannot erase several notes.
 
-These commands stay in Studio. They work with typed or transcribed text. They do not start a model task or interrupt one in progress.
+Send these commands without attachments. Studio handles them locally and leaves a running task alone. A message with an attachment goes to the model as a normal request.
 
 To save a new answer, ask “Summarize the contents of this folder and save it in project memory.” The agent runs the task, then Studio saves the final answer as one Project note. It removes Markdown formatting and condenses long file lists to fit 1,200 characters. Check the Studio message in the transcript for confirmation or a reason the note could not be saved. Explicit saves work with **Learn from chat** off, require **Use memory**, and remain after deleting the source chat.
 
@@ -86,7 +121,13 @@ Studio assigns project facts and goals to **Project**, and personal preferences 
 
 **Learn from chat** checks your typed or transcribed message and the agent’s final reply after each successful turn. For example, say “This project is for voice interface research.” Even if the agent just replies “Got it,” Studio can save the project purpose. Look for **Saved to project memory** at the bottom of the window. Open **Memory** to review the note. Deleting the chat removes its automatic notes. To keep a project note independently, say “Remember that this project is for voice interface research.”
 
-Studio uses local sentence patterns to save up to three short notes per turn, starting with your project statements. It skips web tool turns, fenced code and common credential patterns. Saying “Don’t remember this” in the same message skips automatic learning for that turn. No additional model calls are needed. Review learned notes for errors and avoid storing secrets. The local database at `%LOCALAPPDATA%\ClineVoiceStudio\memory\memory.db` is not encrypted.
+**Agent memory** summarizes your goal and the outcome together in one or two sentences. For example, a discussion of recent files might produce “The violet panel was identified as the place to find the five most recently opened documents.” Studio keeps the three most recent distinct recaps per chat. Summaries of preferences and next steps can last longer. Notes you explicitly save keep your wording.
+
+After an eligible reply, Studio asks the selected local Ollama model for a private summary in the background. This separate request uses a limited amount of text from both messages. It has no tools or chat history, and the summary is never spoken. It can take a moment to appear in **Memory**. If Ollama is unavailable or the summary fails the checks for length, copying or sensitive content, Studio skips that recap. Existing notes are not rewritten.
+
+**Project memory** tracks sandbox changes by file, even when the reply only says “Done.” A child merge updates the parent's pending work. A merge into the original project records the merged paths, including deletions, even without an earlier note. Partial merges leave the other files pending. Fenced code examples in replies are labeled as proposals. Studio skips the code block itself.
+
+Saying “Don’t remember this” skips automatic learning for the turn. A later merge is a separate action. Studio filters common credential patterns, fenced code and hidden reasoning. The summarizer receives the visible answer, including answers about web searches or delegated work, without the underlying tool logs. Review learned notes for errors and avoid storing secrets. The local database at `%LOCALAPPDATA%\ClineVoiceStudio\memory\memory.db` is not encrypted.
 
 Notes about unmerged edits keep their scope and show **pending merge**. Use **Pending merge only** with any scope to find them. Studio checks file hashes during a merge. Pending notes become ordinary learned notes once all associated revisions have merged. A conflicting revision invalidates the associated note. Removing a sandbox clears its remaining pending notes. Closing the app keeps other notes. Removing an agent deletes its private notes and everything learned from its chats. User-authored global and project notes have independent ownership.
 
@@ -104,7 +145,9 @@ Studio shows up to five result titles and links in the chat and returns the snip
 
 Select an agent's shape and open **Tools and approvals** in the top row. The count shows enabled tools for this agent. Hover over a tool for its source and description.
 
-![Combined panel with separate sandbox and global commands](tools.png)
+![Tools and approvals with Delegate tasks enabled, Ask first selected and Global commands disabled](tools.png)
+
+This example enables delegation. New agents start with **Delegate tasks** and **Global commands** disabled. Children inherit tool restrictions from the parent and cannot delegate or run global commands. To change a child's permissions, open the parent's panel.
 
 ## Tool approvals
 
@@ -120,7 +163,7 @@ Click the triangle beside an action in the chat to expand or collapse it. **Edit
 
 ![An expanded file edit with the original and replacement lines](actions.png)
 
-Studio saves bounded request previews in local chat history. They are available for new actions after this update. The previews omit tool output and mask common credential patterns. Masking can miss sensitive content, so keep secrets out of commands. Expanding a preview does not repeat the action or read its contents aloud.
+Studio saves bounded request previews in local chat history. Tool previews omit tool output and mask common credential patterns. A child's completion row in the parent chat contains a separate excerpt of its report. Keep secrets out of requests and reports. Expanding a preview does not repeat the action or read its contents aloud.
 
 ## Reading documents
 
@@ -146,7 +189,7 @@ Studio asks for natural, spoken sentences. Voice playback skips Markdown symbols
 
 Studio starts the Cline worker and loads the cached Whisper model in the background. It starts the voice server and audio player on demand when there is speech to play. No separate WhisperWriter window, VS Code session or Cline Desktop process is required. The microphone only opens when you start recording. Studio waits for about 540 ms of silence after speech before transcribing. Completed replies play one at a time. The speaking shape reacts to the report, even when you switch agents or send a typed message. Press **Space** or click **Talk** to open the microphone. The current report stops when the voice detector hears speech. Silence leaves it playing. Other reports stay queued until capture ends. Headphones help keep speaker playback out of the microphone. **Stop audio** clears playback and the queue. Code fences stay on screen.
 
-**Read replies** applies to the selected agent and defaults to on. Studio remembers it across sessions and restarts. Turning it off silences that agent's replies and cues, including any still in the queue. **Stop audio** applies to all agents.
+**Read replies** applies to the selected agent. Independent agents start with speech on and children start muted. Studio remembers the setting for independent agents across sessions and restarts. Turning it off silences that agent's replies and cues, including any still in the queue. **Stop audio** applies to all agents.
 
 - Windows speech announces manual approvals locally, once per tool type per turn. Repeated requests still need a decision on screen. Auto-approved requests skip the approval cue. Pending approval cues take priority after the current speaker finishes.
 - Local progress updates group related operations such as file reads and code searches. Studio announces a group at most once per turn and drops outdated updates. Cues omit commands, paths and tool output.
@@ -159,7 +202,7 @@ The Studio SDK host uses local mode with no telemetry service configured. Approv
 - **Python environment** - A fresh setup uses a single `.venv` at the repository root. Existing installations with a separate WhisperWriter environment can still set `WHISPER_PYTHON` to its `python.exe` and use the root `.venv` for speech. The launchers also recognize the older adjacent WhisperWriter layout. Use a separate checkout if the existing environment is incompatible.
 - **No models listed** - Check `ollama list`, then check the local service with `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Choose a locally installed model that supports tools. Start a new session before changing the model for an existing chat.
 - **Microphone** - Run setup without `--no-model` to cache `small.en` under the Windows account that runs Studio. Check that Windows allows microphone access for desktop apps. English speech uses CPU inference.
-- **Playback** - Check `ffplay -version` from the same terminal you use for Studio. Windows speech fallback needs an installed SAPI voice. If the shortcut fails silently, run `.\Start Studio.cmd` to see console errors.
+- **Playback** - Check `ffplay -version` from the same terminal you use for Studio. Windows speech fallback needs an installed SAPI voice. If the shortcut fails silently, run `& ".\Start Studio.cmd"` in PowerShell to see console errors.
 - **SDK dependencies** - Close Studio before reinstalling. Run `npm.cmd ci --prefix Studio --ignore-scripts` at the repository root to restore dependencies from the lockfile. The SDK is pinned to `0.2.3`.
 - **Shortcut** - The Windows shortcut contains absolute paths and stays outside Git. If you move the project, rename the old shortcut and run the shortcut script again.
 

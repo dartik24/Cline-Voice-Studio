@@ -2,13 +2,45 @@
 import math
 import time
 
-from PyQt5.QtCore import QPoint, QPointF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen, QPolygonF
+from PyQt5.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt5.QtWidgets import QAbstractButton, QWidget
 
 import speech_meter
 from geometry import accent, glow, paint_shape
 from orb import tint
+
+
+def parent_badge(p, radius, small=False):
+    """Draw the same crown above the large parent and its numbered satellite."""
+    p.save()
+    gold = QColor("#ffda77")
+    if small:
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(gold, 1.8))
+        p.drawEllipse(QPointF(), radius, radius)
+    p.translate(0, -radius)
+    scale = min(1., radius/18) if small else 1.
+    p.scale(scale,scale)
+    width = 23 if small else 86
+    box = QRectF(-width/2,-11,width,22)
+    p.setPen(QPen(QColor("#0a1322"),3))
+    p.setBrush(gold)
+    p.drawRoundedRect(box,11,11)
+    if not small:
+        font = p.font()
+        font.setBold(True)
+        font.setPixelSize(11)
+        p.setFont(font)
+        p.setPen(QColor("#241a0e"))
+        p.drawText(box.adjusted(18,0,0,0),Qt.AlignCenter,"PARENT")
+        p.translate(-26,0)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#241a0e"))
+    p.drawPolygon(QPolygonF([QPointF(x,y) for x,y in
+                   [(-7,-4),(-3,0),(0,-6),(3,0),(7,-4),(5,3),(-5,3)]]))
+    p.drawRoundedRect(QRectF(-5,4,10,1.6),.8,.8)
+    p.restore()
 
 
 def thinking_orbits(p, radius, ink, t, front):
@@ -78,6 +110,8 @@ class Satellite(QAbstractButton):
         side = self.width()
         p.translate(side/2, side/2)
         orbit.draw_agent(p, self.index, side*(.305 if self.highlight else .275), True, self.highlight)
+        if agent.id in orbit.parents:
+            parent_badge(p, side*.33, small=True)
         ink = accent(agent.agent-1)
         badge = min(11, side*.18)
         p.translate(side*.22, side*.22)
@@ -103,6 +137,7 @@ class Orbit(QWidget):
         super().__init__()
         self.center = 0
         self.sessions = []
+        self.parents = set()
         self.satellites = {}
         self.motion = {}
         self.speaker = None
@@ -131,6 +166,7 @@ class Orbit(QWidget):
 
     def sync(self, sessions, center, speaker, listening):
         self.sessions, self.center = sessions, center
+        self.parents = {s.parent_id for s in sessions if s.parent_id}
         self.speaker, self.listening = speaker, listening
         for index in list(self.satellites):
             if index == center or index >= len(sessions):
@@ -139,16 +175,19 @@ class Orbit(QWidget):
                 old.deleteLater()
         for index, agent in enumerate(sessions):
             self.motion.setdefault(agent.agent, ((agent.agent-1)*.83 % 3, 0.))
+            title = f"{agent.name}  /  {agent.status}"
+            if agent.parent_id:
+                title += f"  /  Child of Agent {agent.parent_agent:02}"
+            elif agent.id in self.parents:
+                title += "  /  Parent"
+            if index == speaker:
+                title += "  /  Speaking"
             if index == center:
+                self.setAccessibleName(title)
                 continue
             if index not in self.satellites:
                 self.satellites[index] = Satellite(self, index)
             child = self.satellites[index]
-            title = f"{agent.name}  /  {agent.status}"
-            if agent.parent_id:
-                title += f"  /  Child of Agent {agent.parent_agent:02}"
-            if index == speaker:
-                title += "  /  Speaking"
             child.setAccessibleName(title)
             child.setToolTip(title + "\n" + agent.title + "\n" + (agent.folder or "Choose a folder"))
             child.setEnabled(not listening)
@@ -240,27 +279,47 @@ class Orbit(QWidget):
         paint_shape(p, radius, ink, phase, t, energy, small, highlight)
 
     def draw_family(self, p):
+        if not self.parents:
+            return
         center = QPointF(self.width()/2, self.height()/2)
         points = {self.sessions[self.center].id:QPointF()}
         for i,satellite in self.satellites.items():
-            points[self.sessions[i].id] = QPointF(satellite.geometry().center())-center
+            points[self.sessions[i].id] = QRectF(satellite.geometry()).center()-center
         for child in self.sessions:
             if child.parent_id not in points:
                 continue
             start,end = points[child.parent_id],points[child.id]
             ink = (QColor("#ffba66") if child.requests else QColor("#ff8692") if child.outcome=="Failed"
                    else QColor("#6ef9ce") if child.outcome=="Completed" else accent(child.agent-1))
-            p.setPen(QPen(tint(ink,95 if child.busy else 52),1.35))
-            p.drawLine(start,end)
+            path = QPainterPath(start)
+            if start.isNull() or end.isNull():
+                path.lineTo(end)
+            else:
+                # Bend satellite links around the focused agent. Keep opposite
+                # points on a stable side as their floating positions change.
+                mid = (start+end)*.5
+                distance = math.hypot(mid.x(),mid.y())
+                if distance < .04*self.size_unit:
+                    direction = QPointF(-start.y(),start.x())/math.hypot(start.x(),start.y())
+                else:
+                    direction = mid/distance
+                # Short links stay nearer the outer orbit so a longer link
+                # from the same parent remains distinguishable beside them.
+                bend = max(0.,.27*self.size_unit-.75*distance)
+                path.quadTo(mid+direction*(2*bend),end)
+            p.setBrush(Qt.NoBrush)
+            for width,alpha in ((9,32),(5,72),(2.5,235 if child.busy else 195)):
+                p.setPen(QPen(tint(ink,alpha),width,Qt.SolidLine,Qt.RoundCap))
+                p.drawPath(path)
             if child.busy or child.unread:
                 fraction = (self.elapsed*.68+child.agent*.16)%1
                 if child.requests or not child.busy:
                     fraction = 1-fraction
-                pos = start+(end-start)*fraction
-                glow(p,pos,10,ink,180)
-                p.setBrush(ink.lighter(150))
+                pos = path.pointAtPercent(fraction)
+                glow(p,pos,14,ink,230)
+                p.setBrush(Qt.white)
                 p.setPen(Qt.NoPen)
-                p.drawEllipse(pos,2.4,2.4)
+                p.drawEllipse(pos,3,3)
 
     def paintEvent(self, event):
         if not self.sessions:
@@ -271,7 +330,6 @@ class Orbit(QWidget):
         r = self.size_unit*.368
         ink = accent(self.sessions[self.center].agent-1)
         glow(p, QPointF(), 1.32*r, ink, 30)
-        self.draw_family(p)
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QColor("#2c405b"), 1))
         p.drawEllipse(QPointF(), r, r)
@@ -286,7 +344,11 @@ class Orbit(QWidget):
             glow(p, point, 10, ink, 115)
             p.setBrush(ink.lighter(145))
             p.drawEllipse(point, 2, 2)
-        self.draw_agent(p, self.center, self.size_unit*.203)
+        self.draw_family(p)
+        radius = self.size_unit*.203
+        self.draw_agent(p, self.center, radius)
+        if self.sessions[self.center].id in self.parents:
+            parent_badge(p,radius*1.08)
         p.end()
 
     def in_center(self, event):

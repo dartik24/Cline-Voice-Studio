@@ -1,4 +1,4 @@
-"""Extract bounded, read-only document text for one approved Studio tool call."""
+"""Extract bounded text for a Studio tool call or a user-selected attachment."""
 import csv
 import json
 from itertools import islice
@@ -22,9 +22,9 @@ def interval(options, first, last, default, maximum):
     return start,end
 
 
-def pdf(path, options):
+def pdf(path, options, *, attachment=False):
     from pypdf import PdfReader
-    start,end = interval(options,"start_page","end_page",3,5)
+    start,end = (1,50) if attachment else interval(options,"start_page","end_page",3,5)
     reader = PdfReader(path)
     if reader.is_encrypted:
         raise DocumentError("This PDF is encrypted. Choose a decrypted copy.")
@@ -32,9 +32,15 @@ def pdf(path, options):
     if start > total:
         raise DocumentError(f"PDF has {total} pages.")
     lines = []
+    length = 0
     for number in range(start,min(end,total)+1):
         text = (reader.pages[number-1].extract_text() or "").strip()
         lines.append(f"Page {number}\n"+(text or "[No embedded text. This page may require OCR.]"))
+        length += len(lines[-1])
+        if attachment and length>=LIMIT:
+            break
+    if attachment and all("\n[No embedded text." in line for line in lines):
+        raise DocumentError("No embedded PDF text. Attach page images or an OCR copy.")
     return {"pages":total},lines
 
 
@@ -93,18 +99,43 @@ def spreadsheet(path, options):
         sheet = book[name]
         rows = sheet.iter_rows(min_row=start,max_row=end,min_col=column,
                                max_col=min(column+31,sheet.max_column or 16384),values_only=True)
-        return {"sheet":name,"sheets":book.sheetnames[:50]},formatted(rows)
+        return {"sheet":name,"sheets":book.sheetnames[:50],
+                "partial":len(book.sheetnames)>1 or (sheet.max_row or end+1)>end or
+                          (sheet.max_column or 33)>column+31},formatted(rows)
     finally:
         book.close()
 
 
 def extract(tool, path, options):
     if not path.is_file() or path.stat().st_size > 32*MB:
-        raise DocumentError("Choose a file up to 32 MiB in the working copy.")
+        raise DocumentError("Choose a file up to 32 MiB.")
     if path.suffix.lower() in (".xlsx",".docx",".pptx"):
         with ZipFile(path) as archive:
             if len(archive.filelist)>10000 or sum(e.file_size for e in archive.filelist)>64*MB:
                 raise DocumentError("Office document exceeds the extraction limit.")
+    if tool=="attachment":
+        ext = path.suffix.lower()
+        if ext in (".txt",".md",".json",".csv",".tsv",".log"):
+            with path.open(encoding="utf-8-sig") as source:
+                text = source.read(LIMIT+1)
+            if not text.strip() or "\0" in text:
+                raise DocumentError("Choose a nonempty UTF-8 text file.")
+            return {"text":text[:LIMIT],"partial":len(text)>LIMIT}
+        if ext==".pdf":
+            info,lines = pdf(path,{},attachment=True)
+            partial = info["pages"]>len(lines)
+        elif ext in (".docx",".pptx"):
+            info,lines = document(path,{"end":100 if ext==".docx" else 15})
+            partial = info.get("slides",0)>15 or (ext==".docx" and len(lines)==100)
+        elif ext==".xlsx":
+            info,lines = spreadsheet(path,{"end_row":100})
+            partial = info["partial"]
+        else:
+            raise DocumentError("Unsupported document format.")
+        text = "\n".join(lines)
+        if not text.strip():
+            raise DocumentError("No text found in the selected document.")
+        return {"text":text[:LIMIT],"partial":partial or len(text)>LIMIT}
     reader = {"read_pdf":pdf,"read_document":document,"read_spreadsheet":spreadsheet}[tool]
     info,lines = reader(path,options)
     offset = options.get("offset",0)

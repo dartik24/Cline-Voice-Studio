@@ -63,15 +63,22 @@ class Runtime(QObject):
         if self.worker is worker:
             self.event.emit({"type": "offline"})
 
-    def shutdown(self):
+    def shutdown(self, children=()):
+        # Also retire sessions left behind by an earlier interrupted shutdown.
+        if children:
+            self.start()
         worker, self.worker = self.worker, None
         if worker is not None:
+            if children:
+                self.requests.put({"op":"retire","ids":list(children)})
             self.requests.put(None)
             try:
-                worker.wait(timeout=3)
+                worker.wait(timeout=8 if children else 3)
             except subprocess.TimeoutExpired:
                 worker.kill()
                 worker.wait()
+            if children and worker.returncode:
+                raise OSError("Cline could not remove all child sessions. Studio will retry on the next exit.")
 
 
 def write_json(path, data):
@@ -105,6 +112,9 @@ class Session:
         self.pending_actions = {}
         self.expanded_actions = set()
         self.draft = ""
+        self.attachments = []
+        self.vision_model = None
+        self.vision = None
         self.ready = False
         self.turn = 0
         self.busy = False
@@ -116,6 +126,7 @@ class Session:
         self.redirect = None
         self.discard_on_stop = False
         self.learn_reply = None
+        self.learn_turn = False
         self.unread = False
 
     @property
@@ -150,8 +161,11 @@ class Session:
 
     @property
     def title(self):
+        if self.parent_id:
+            return next((" ".join(text.split())[:140] for role,text in reversed(self.messages)
+                         if role=="Assignment"),"Child agent")
         return next((" ".join(text.split())[:70] for role, text in self.messages
-                     if role in ("You","Assignment")), "New session")
+                     if role=="You"), "New session")
 
     def save(self, folder):
         data = {key: getattr(self, key) for key in ("id", "agent", "legacy", "folder", "model", "mode",
@@ -229,10 +243,15 @@ class Roster:
             if (not isinstance(numbers, list) or not isinstance(prior, dict)
                     or not all(type(n) is int and n > 0 for n in numbers + list(prior.values()))):
                 raise ValueError("Invalid agent list")
+            # Older rosters included children as permanent agents.
+            if not data.get("temporaryChildren"):
+                children = {s.agent for s in records if s.parent_id}
+                numbers = [n for n in numbers if n not in children]
         except (KeyError, TypeError, ValueError, OSError):
             numbers, prior, muted, tools, unrestricted = [1, 2], {}, [], {}, []
             split = True
-        self.muted = {n for n in muted if type(n) is int} if isinstance(muted, list) else set()
+        records = [s for s in records if not s.parent_id]
+        self.muted = {n for n in muted if type(n) is int and n in numbers} if isinstance(muted, list) else set()
         self.numbers = set(numbers)
         self.legacy = {}
         taken = {s.agent for s in records if s.agent is not None}
@@ -273,7 +292,7 @@ class Roster:
 
     def save(self):
         write_json(self.path, {"agents": sorted(self.numbers), "legacy": self.legacy,
-                               "splitCommands": True,
+                               "splitCommands": True, "temporaryChildren": True,
                                "contexts":self.contexts,
                                "muted": sorted(self.muted & self.numbers),
                                "tools": {str(n):v for n,v in self.tools.items() if n in self.numbers and v}})
