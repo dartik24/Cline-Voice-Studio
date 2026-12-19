@@ -4,7 +4,6 @@ import wave
 import json
 import msvcrt
 import os
-import re
 from concurrent.futures import ThreadPoolExecutor
 import sys
 import tempfile
@@ -18,8 +17,8 @@ import win32pipe
 
 import speech_meter
 from spoken import speech_text
+from segments import speech_parts, SPEECH_SPEED
 
-SPEECH_SPEED = 1.2
 MODEL = Path(__file__).resolve().parents[1] / "models/piper/en_US-lessac-medium.onnx"
 
 
@@ -98,26 +97,6 @@ def play(temp_file, interrupted):
         if player.returncode:
             raise RuntimeError("ffplay failed to play speech.")
     return "Speech completed successfully."
-
-
-def speech_parts(text):
-    """Start with a short phrase, then prepare longer parts during playback."""
-    text = text.strip()
-    limit = 100
-    while len(text) > limit:
-        cuts = [m.start() for m in re.finditer(r"\s+", text[:limit+1])]
-        if not cuts:
-            space = re.search(r"\s+", text)
-            if not space:
-                break
-            end = space.start()
-        else:
-            end = next((i for i in reversed(cuts) if i >= 22 and text[i-1] in ".!?,;:"), cuts[-1])
-        yield text[:end]
-        text = text[end:].lstrip()
-        limit = 320
-    if text:
-        yield text
 
 
 def play_reply(text, interrupted, local=False):

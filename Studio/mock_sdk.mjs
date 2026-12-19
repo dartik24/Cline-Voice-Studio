@@ -71,6 +71,13 @@ globalThis.fetch = async (url, options) => {
   if (model==="small-test" && body.options?.num_ctx !== 8192)
     throw Error("Unexpected context size "+body.options?.num_ctx);
   const message={role:"assistant",content:"Simulated final for "+model};
+  if (prompt==="stream test") {
+    if (body.tools?.length) throw Error("Chat must not expose tools");
+    const chunks = [{thinking:"private reasoning",content:""},{content:"First sentence. More"},{content:" words."},{content:""}];
+    return new Response(chunks.map((part,i)=>JSON.stringify({model,created_at:new Date().toISOString(),
+      message:{role:"assistant",...part},done:i===3,...(i===3?{done_reason:"stop",eval_count:6,prompt_eval_count:5}:{})}))
+      .join("\n")+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
+  }
   const teamTasks = {
     "start trio":{tasks:["inspect data","write test continuity.txt","check logic"]},
     "reuse trio":{tasks:["prior context data","prior context writer","prior context logic"]},

@@ -116,6 +116,17 @@ class SDK(unittest.TestCase):
         self.assertFalse(self.take("ready",a)["vision"])
         self.assertIn("vision",self.take("error",a)["text"])
 
+    def test_chat_streams_only_public_text_and_has_no_tools(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="stream test",mode="chat",profile=True)
+        self.take("ready",a)
+        self.assertGreaterEqual(self.take("first_text",a)["ms"],0)
+        self.assertEqual(self.take("delta",a)["text"],"First sentence. More")
+        self.assertEqual(self.take("delta",a)["text"]," words.")
+        self.assertEqual(self.take("final",a)["text"],"First sentence. More words.")
+        self.send(a,turn=2,prompt="list offered tools",mode="act")
+        self.assertIn("editor",json.loads(self.take("final",a)["text"]))
+
     def test_worker_ignores_malformed_lines(self):
         self.proc.stdin.write('null\n[]\n"hello"\n42\n{\n{}\n')
         a = uuid.uuid4().hex

@@ -33,6 +33,7 @@ const policy = {"*":{autoApprove:false}};
 for (const name of supported) policy[name] = {autoApprove:false};
 
 function available(s, name) {
+  if (s.chatOnly) return false;
   if (name === "run_commands" && (!s.allowShell || s.parentId)) return false;
   if (name === "delegate_tasks" && (s.parentId || !s.delegate || s.delegated)) return false;
   if (name === "delete_children" && (!available(s,"delegate_tasks") || !s.childAgents.length)) return false;
@@ -217,6 +218,7 @@ function savedUploads(messages) {
 // A child's follow-ups should see each file once, without storing extra copies.
 function requestContext(s, request) {
   const context = [];
+  if (s.chatOnly) context.push("This turn is a tool-free conversation. Answer directly in short spoken sentences. Do not claim to have performed actions.");
   const images = [];
   const uploads = sessions.get(s.parentId)?.uploads;
   const index = request.messages.findLastIndex(m => m.role === "user");
@@ -287,10 +289,10 @@ async function start(s, msg) {
     capabilities:{toolExecutors:guardedExecutors(s)},
     toolPolicies:policy, plugins:{"*":{enabled:false}}, localRuntime:{
       hooks:{
-        beforeModel:({request}) => ({
-          ...requestContext(s,request),
-          tools:request.tools.filter(tool=>available(s,tool.name))
-        }),
+        beforeModel:({request}) => {
+          if (s.measuring && s.modelStart == null) s.modelStart = performance.now();
+          return {...requestContext(s,request),tools:request.tools.filter(tool=>available(s,tool.name))};
+        },
         beforeTool:context => prepareTool(s,context)
       },
       configExtensions:[], extraTools:[webSearch(s, send),sandboxCommand(s),delegateTasks(s),deleteChildren(s),...documentTools(s)]}
@@ -318,7 +320,7 @@ function turnInput(s,msg) {
 
 async function run(msg) {
   const manual = msg.op === "compact";
-  if (!["act","plan"].includes(msg.mode) || (!manual && !msg.prompt?.trim())) throw Error("Invalid turn.");
+  if (!["act","plan","chat"].includes(msg.mode) || (!manual && !msg.prompt?.trim())) throw Error("Invalid turn.");
   let s = sessions.get(msg.id);
   if (s?.running) throw Error("Agent is still working.");
   if (!s) {
@@ -327,7 +329,9 @@ async function run(msg) {
   }
   if (s.parentId !== (msg.parentId || null)) throw Error("Session parent changed.");
   if (s.parentId) children.add(s.id);
-  Object.assign(s, {mode:msg.mode, turn:msg.turn, running:true, cancel:false, approved:new Map(),
+  Object.assign(s, {mode:msg.mode==="chat" ? "act" : msg.mode, chatOnly:msg.mode==="chat",
+                    measuring:false, modelStart:null, firstText:false, stream:false,
+                    turn:msg.turn, running:true, cancel:false, approved:new Map(),
                     controller:new AbortController(), manual, memory:msg.memory || "",
                     delegate:msg.delegate === true, delegated:false, childAgents:msg.childAgents || [],
                     allowShell:msg.allowShell === true, disabled:new Set(msg.disabled || []), web:false, wrote:false});
@@ -354,7 +358,11 @@ async function run(msg) {
     if (!s.cancel && manual) {
       send(s,"compression",{phase:"started"});
       result = await compact(host,s);
-    } else if (!s.cancel) result = await host.runTurn(turnInput(s,msg));
+    } else if (!s.cancel) {
+      s.measuring = msg.profile === true;
+      s.stream = s.chatOnly && msg.streamSpeech !== false && !s.parentId;
+      result = await host.runTurn(turnInput(s,msg));
+    }
   } catch (e) { error = e.message; }
   finally {
     rejectPending(s);
@@ -510,9 +518,17 @@ host.subscribe(({type,payload}) => {
     s.command = null;
     send(s,"command",{token:null});
   }
-  // Use structured completions only. Never forward tool input, output or model reasoning for speech.
+  // Only tool-free chats may speak before the final event. Never relay reasoning,
+  // tool payloads, compaction summaries or a duplicate accumulated text field.
   const e = payload.event;
   if (type === "agent_event" && !e.parentAgentId && !s.manual) {
+    if (e.type === "content_start" && e.contentType === "text" && e.text) {
+      if (s.measuring && !s.firstText && s.modelStart != null) {
+        s.firstText = true;
+        send(s,"first_text",{ms:Math.round(performance.now()-s.modelStart)});
+      }
+      if (s.stream) send(s,"delta",{text:e.text});
+    }
     if (e.type === "usage" && e.inputTokens > 0)
       send(s,"usage",{used:e.inputTokens + (e.outputTokens || 0),limit:s.limit});
     const m = e.metadata;

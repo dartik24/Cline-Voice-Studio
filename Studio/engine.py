@@ -138,6 +138,9 @@ class Session:
         self.vision = None
         self.ready = False
         self.turn = 0
+        self.performance = self.sentences = None
+        self.silenced_turn = None
+        self.voice_input = None
         self.busy = False
         self.stopping = False
         self.requests = {}

@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 import sys
 import threading
+from time import perf_counter
 from collections import deque
 from typing import NamedTuple
 
@@ -28,13 +29,14 @@ from memory_dialog import MemoryDialog
 from actions import COMPLETED, describe
 from attachments import FILTER, MAX_FILES, picture, prepare_file
 from transcription import Whisper
+from performance import Performance, Turn
 
 # Reuse the working audio stack without starting the VS Code client.
 sys.path.insert(0, str(APP.parent/"Avatar"))
-from spoken import speech_text
+from spoken import speech_text, Sentences
 from conversation import capture
 from orbit import Orbit, accent
-from services import Speech
+from narration import Narrator
 
 VOICE_STATUS = "Local Whisper   /   Piper speech with Windows fallback"
 
@@ -45,6 +47,7 @@ class VoiceLine(NamedTuple):
     text: str
     kind: str = "report"
     key: str = ""
+    turn: int = 0
 
 
 # Short fixed phrases keep private filenames, commands and tool output out of speech.
@@ -116,7 +119,7 @@ class Studio(QWidget):
     decoding = pyqtSignal()
     detected = pyqtSignal(object)
 
-    def __init__(self, data=DATA, runtime=Runtime, speaker=Speech, discover=True):
+    def __init__(self, data=DATA, runtime=Runtime, speaker=Narrator, discover=True):
         super().__init__()
         self.setWindowTitle(TITLE)
         self.setWindowIcon(QIcon(str(shell_icon(data))))
@@ -136,6 +139,9 @@ class Studio(QWidget):
         self.runtime.event.connect(self.receive)
         self.speech = speaker(self)
         self.speech.finished.connect(self.spoken)
+        self.speech.timing.connect(self.playback_timing)
+        self.current_line = None
+        self.endpoint = self.decode_start = None
         self.audio = deque()
         self.speaking = self.playing_id = None
         self.recording = None
@@ -209,6 +215,8 @@ class Studio(QWidget):
         except OSError:
             pass  # The normal send path retries and reports the error.
         self.whisper.start()
+        if isinstance(self.speech,Narrator):
+            self.speech.start()
 
     @property
     def active(self):
@@ -248,6 +256,8 @@ class Studio(QWidget):
         self.audio_status = label("Voice ready", "soft")
         self.audio_status.setAlignment(Qt.AlignCenter)
         side.addWidget(self.audio_status)
+        self.performance = Performance()
+        side.addWidget(self.performance)
         side.addSpacing(8)
         buttons = QHBoxLayout()
         self.add_button = button("+ Agent", self.add_agent)
@@ -280,9 +290,9 @@ class Studio(QWidget):
         top.addWidget(self.status)
         top.addStretch()
         self.mode = QComboBox()
-        self.mode.addItems(["Act", "Plan"])
+        self.mode.addItems(["Act", "Plan", "Chat"])
         self.mode.currentTextChanged.connect(self.change_mode)
-        self.mode.setToolTip("Plan limits this agent to read and search tools.")
+        self.mode.setToolTip("Chat speaks sentences early with all tools disabled. Plan allows reads and searches. Act enables approved actions.")
         self.tools_button = button("Tools", self.configure_tools)
         top.addWidget(self.tools_button)
         top.addWidget(self.mode)
@@ -566,6 +576,11 @@ class Studio(QWidget):
         self.show_permissions()
 
     def show_permissions(self):
+        if self.active.mode=="chat":
+            self.tools_button.setText("Chat • Tools off")
+            self.tools_button.setToolTip("Switch to Act or Plan to use tools.")
+            self.tools_button.setEnabled(False)
+            return
         owner = self.parent_session(self.active) or self.active
         settings = self.tool_settings(self.active)
         tools = allowed(owner, self.defaults, settings)
@@ -634,6 +649,8 @@ class Studio(QWidget):
         return list(zip(targets,tasks))
 
     def tool_settings(self,s):
+        if s.mode=="chat":
+            return dict.fromkeys(TOOLS,"off")
         if not s.parent_id:
             return self.roster.tools.get(s.agent,{})
         parent = self.parent_session(s)
@@ -767,6 +784,7 @@ class Studio(QWidget):
 
     def render(self):
         s = self.active
+        self.performance.show_turn(s.performance)
         parent = self.parent_session(s)
         child_busy = any(c.busy or c.queued for c in self.children_of(s))
         locked = s.queued or bool(s.parent_id and (not parent or not s.sandboxed or
@@ -1317,7 +1335,7 @@ class Studio(QWidget):
         except OSError as exc:
             self.receive(dict(id=s.id, type="error", turn=s.turn, text=f"Cannot start Node.js. {exc}"))
 
-    def submit(self):
+    def submit(self, recording=None):
         if not self.send_button.isEnabled():
             return
         prompt = self.entry.toPlainText().strip()
@@ -1336,6 +1354,7 @@ class Studio(QWidget):
             self.footer.setText("Select an existing folder and enter a local Ollama model name.")
             return
         self.entry.clear()
+        s.voice_input = recording
         attachments,s.attachments = s.attachments,[]
         if s.busy:
             s.redirect = (prompt,attachments)
@@ -1346,6 +1365,9 @@ class Studio(QWidget):
     def run(self, s, prompt, assignment=False, attachments=()):
         s.busy = True
         s.turn += 1
+        s.performance = Turn(s.turn,s.mode,s.voice_input)
+        s.voice_input = None
+        s.sentences = Sentences() if s.mode=="chat" and s.agent not in self.roster.muted else None
         s.announced.clear()
         if not assignment:
             self.add(s, "You", prompt)
@@ -1367,7 +1389,8 @@ class Studio(QWidget):
         self.dispatch(s, "run", resume=s.ready, folder=s.folder, prompt=prompt, sandboxed=s.sandboxed,
                       memory=notes, learn=learn, pending=pending, **self.tool_options(s),
                       parentId=s.parent_id, context=self.roster.contexts.get(s.model), vram=self.vram, used=s.used,
-                      mode=s.mode, model=s.model, attachments=attachments)
+                      mode=s.mode, model=s.model, attachments=attachments, profile=True,
+                      streamSpeech=s.sentences is not None)
 
     def delegate(self,parent,msg):
         if parent.stopping:
@@ -1477,6 +1500,7 @@ class Studio(QWidget):
                     return
                 s.discard_on_stop = True
             s.stopping = True
+            self.discard_stream(s)
             self.stop_batch(s)
             self.clear_cues(s)
             self.render()
@@ -1635,6 +1659,15 @@ class Studio(QWidget):
             return
         if not s or msg.get("turn") != s.turn or not s.busy:
             return
+        if kind=="first_text":
+            if s.performance and s.performance.number==s.turn:
+                s.performance.values["First text"] = msg["ms"]
+                self.performance.show_turn(self.active.performance)
+            return
+        if kind=="delta":
+            if s.sentences and not s.stopping and s.silenced_turn!=s.turn and s.agent not in self.roster.muted:
+                self.queue_report(s,s.sentences.feed(msg["text"]))
+            return
         if kind == "delegate":
             self.delegate(s,msg)
         elif kind == "ready":
@@ -1691,6 +1724,10 @@ class Studio(QWidget):
         elif kind == "notice":
             self.add(s, "Studio", msg["text"])
         elif kind in ("final", "error", "cancelled", "compacted"):
+            if s.performance and s.performance.number==s.turn:
+                s.performance.mark("Turn complete")
+            if kind!="final":
+                self.discard_stream(s)
             # A cancellation can arrive after copying and before the SDK is ready.
             if not s.sandboxed and self.sandbox_path(s).is_dir():
                 s.sandboxed = True
@@ -1714,10 +1751,12 @@ class Studio(QWidget):
                     self.remember_exchange(s,prompt,msg)
                 if not redirect and not s.parent_id and project_save_requested(prompt):
                     self.save_requested_summary(s,msg["text"])
-                text = speech_text(msg["text"])
-                if text and not redirect and s.agent not in self.roster.muted:
-                    self.audio.append(VoiceLine(s.agent, s.id, text))
-                    self.play_next()
+                if not redirect and s.agent not in self.roster.muted and s.silenced_turn!=s.turn:
+                    text = s.sentences.finish(msg["text"]) if s.sentences else speech_text(msg["text"])
+                    self.queue_report(s,text)
+                if self.current_line and self.current_line.sid==s.id and self.current_line.turn==s.turn:
+                    self.speech.seal()
+                s.sentences = None
             else:
                 self.add(s, "Studio", msg.get("text") or ("Interrupted." if redirect else "Task cancelled."))
             self.save(s)
@@ -1743,6 +1782,8 @@ class Studio(QWidget):
             self.roster.muted.discard(number)
         else:
             self.roster.muted.add(number)
+            if self.active.sentences:
+                self.active.silenced_turn = self.active.turn
             self.audio = deque(line for line in self.audio if line.agent != number)
             if self.speaking == number:
                 self.stop_current()
@@ -1772,13 +1813,54 @@ class Studio(QWidget):
             self.audio.append(cue)
         self.play_next()
 
+    def queue_report(self,s,text):
+        if not text:
+            return
+        current = self.current_line
+        if current and (current.sid,current.turn)==(s.id,s.turn) and self.speech.append(text):
+            return
+        # An agent waiting behind another speaker keeps a single queue position.
+        for i,line in enumerate(self.audio):
+            if (line.sid,line.turn)==(s.id,s.turn):
+                self.audio[i] = line._replace(text=line.text+" "+text)
+                return
+        self.audio.append(VoiceLine(s.agent,s.id,text,turn=s.turn))
+        self.play_next()
+        self.render()
+
+    def discard_stream(self,s):
+        if not s.sentences:
+            return
+        s.silenced_turn = s.turn
+        s.sentences = None
+        def belongs(line):
+            return line.sid==s.id and line.turn==s.turn
+        self.audio = deque(line for line in self.audio if not belongs(line))
+        if self.current_line and belongs(self.current_line):
+            self.stop_current()
+            self.play_next()
+
+    def playback_timing(self,sample):
+        line = self.current_line
+        if not line or not line.turn:
+            return
+        s = next((s for s in self.sessions if s.id==line.sid),None)
+        if s and s.performance and s.performance.number==line.turn:
+            s.performance.playback(sample)
+            if s is self.active:
+                self.performance.show_turn(s.performance)
+
     def play_next(self):
         if self.speaking is not None or self.recording or self.deleting or not self.audio:
             return
-        line = self.audio.popleft()
+        line = self.current_line = self.audio.popleft()
         self.speaking, self.playing_id = line.agent, line.sid
         if line.kind == "report":
-            self.speech.say(line.text)
+            source = next((s for s in self.sessions if s.id==line.sid and s.turn==line.turn),None)
+            if source and source.busy and source.sentences:
+                self.speech.say(line.text,stream=True)
+            else:
+                self.speech.say(line.text)
         else:
             s = next(s for s in self.sessions if s.id == line.sid)
             s.announced.add((line.kind, line.key))
@@ -1786,15 +1868,25 @@ class Studio(QWidget):
 
     def stop_current(self):
         if self.speaking is not None:
+            line,self.current_line = self.current_line,None
+            if line and line.turn:
+                self.audio = deque(row for row in self.audio if (row.sid,row.turn)!=(line.sid,line.turn))
+                for s in self.sessions:
+                    if s.id==line.sid and s.turn==line.turn:
+                        s.silenced_turn = s.turn
             self.speaking = self.playing_id = None
             self.speech.stop()
 
     def stop_audio(self):
+        for s in self.sessions:
+            if s.sentences:
+                s.silenced_turn = s.turn
         self.audio.clear()
         self.stop_current()
         self.render()
 
     def spoken(self, ok):
+        self.current_line = None
         self.speaking = self.playing_id = None
         if not ok:
             self.footer.setText("Could not play speech. Check Windows speech and ffplay.")
@@ -1825,6 +1917,7 @@ class Studio(QWidget):
         if self.active.stopping:
             return
         self.recording = self.active
+        self.endpoint = self.decode_start = None
         self.cancel_recording = threading.Event()
         self.render()
         threading.Thread(target=self.record, args=(self.cancel_recording,), daemon=True).start()
@@ -1832,7 +1925,8 @@ class Studio(QWidget):
     def record(self, cancel):
         try:
             audio = capture(cancel, self.volume.emit, self.decoding.emit,
-                            lambda: self.detected.emit(cancel), silence_frames=18, raw_audio=True)
+                            lambda: self.detected.emit(cancel), silence_frames=18, raw_audio=True,
+                            endpoint=lambda t:setattr(self,"endpoint",t))
             self.recorded.emit(audio, "")
         except Exception as exc:
             self.recorded.emit("", str(exc))
@@ -1850,6 +1944,7 @@ class Studio(QWidget):
     def finish_recording(self, text, error):
         send = (self.recording is self.active and not self.cancel_recording.is_set())
         if send and isinstance(text,bytes):
+            self.decode_start = perf_counter()
             self.whisper.transcribe(text)
             return
         self.recording = self.cancel_recording = None
@@ -1860,7 +1955,7 @@ class Studio(QWidget):
                 self.entry.appendPlainText(text)
             else:
                 self.entry.setPlainText(text)
-                self.submit()
+                self.submit((self.endpoint,self.decode_start) if self.endpoint and self.decode_start else None)
         elif send:
             self.footer.setText(error or "No speech detected. Press Space to try again.")
         self.play_next()
@@ -1889,6 +1984,8 @@ class Studio(QWidget):
             self.cancel_recording.set()
         self.whisper.stop()
         self.stop_audio()
+        if isinstance(self.speech,Narrator):
+            self.speech.shutdown()
         self.memory_timer.stop()
         failures = []
         # The confirmation dialog runs a nested event loop. Include children

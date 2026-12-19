@@ -160,6 +160,8 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Action | Control |
 | --- | --- |
 | Talk or cancel recording | Press **Space** with an empty message box, or click the center shape. |
+| Hear replies sooner | Choose **Chat** from the Act / Plan menu and enable **Read replies**. Chat disables agent tools and can start speaking before the answer is complete. Switch back to Plan or Act to use tools. |
+| Check response time | Expand **Performance** below the avatar for the selected conversation's [latest timings](docs/studio.md#performance). |
 | Send a typed message | **Enter** sends. **Shift+Enter** adds a line. |
 | Attach documents or images | Click **Attach**, drop files into the message box or paste a screenshot. Documents are sent as text. Images require a vision model. [See formats and limits](docs/studio.md#chat-attachments). |
 | Switch agents | Click an orbiting shape. Hover to see its status. |

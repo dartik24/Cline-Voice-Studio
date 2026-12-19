@@ -34,23 +34,32 @@ def readback_flag():
 
 def follow(stream):
     """Read ffplay metadata on a worker thread. Never store audio or text."""
-    start = None
-    frame = 0
-    timestamp = 0
+    meter = Meter()
     for line in stream:
+        meter.feed(line)
+
+
+class Meter:
+    def __init__(self):
+        self.start = None
+        self.frame = self.timestamp = 0
+
+    def feed(self, line):
         try:
             if b"pts_time:" in line:
                 pts = float(line.split(b"pts_time:")[1].split()[0])
-                if start is None:
-                    start = time.perf_counter() - pts + .06
-                timestamp = start + pts
+                if self.start is None:
+                    self.start = time.perf_counter() - pts + .06
+                self.timestamp = self.start + pts
             elif line.startswith(b"lavfi.astats.Overall.RMS_level="):
                 db = float(line.partition(b"=")[2])
                 level = max(0., min(1., (db + 43) / 30))
-                _SAMPLE.pack_into(_levels, frame * _SAMPLE.size, timestamp, level)
-                frame = (frame + 1) % _COUNT
+                _SAMPLE.pack_into(_levels, self.frame * _SAMPLE.size, self.timestamp, level)
+                self.frame = (self.frame + 1) % _COUNT
+                return level > 0
         except (ValueError, IndexError):
-            continue
+            pass
+        return False
 
 
 def level():

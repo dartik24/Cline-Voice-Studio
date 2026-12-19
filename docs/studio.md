@@ -6,7 +6,7 @@
 
 1. Studio checks `http://127.0.0.1:11434/api/tags` by default. Set `OLLAMA_HOST` before launch to choose a different server for model discovery, chat and context management. Studio can start Ollama automatically on a local HTTP loopback address. Start remote servers and HTTPS proxies separately. A remote endpoint receives model inputs and disables automatic exchange summaries. Studio waits for the model list before enabling Send. Ollama stays available after Studio closes. Saved chats retain their model.
 2. On a fresh setup, Agent 01 starts in the existing `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change the folder or model after a conversation starts.
-3. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
+3. **Chat** disables all agent tools and can speak while the model is writing. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
 4. Press **Space** with an empty composer, or click the center shape and pause after speaking. A second press cancels recording. Speech sends automatically when the input is empty. With an existing draft, the transcript is appended for review. **Enter** sends and **Shift+Enter** adds a line.
 5. Hover over a small numbered shape to see its agent and status. Click it to bring that agent to the center. All shapes use the same animated 3D geometry. Two glowing trails circle a thinking agent. A single moving dot indicates tool use, and an amber ring indicates an approval request. **+ Agent** takes the lowest unused number starting at 01. Reusing a number creates a fresh agent with default audio settings. Agents keep their own drafts, chat and approval requests. Switching is locked during recording and transcription to avoid sending to the wrong agent.
 6. **Interrupt** stops the current turn and sends your correction after the turn stops. **Cancel task** stops work without a follow-up. **Proceed while running** asks the SDK to detach a foreground command when supported. Cancellation cannot undo changes already made.
@@ -199,15 +199,34 @@ Confirmed deletions permanently remove the corresponding Studio transcripts, sav
 
 Studio asks for natural, spoken sentences. Voice playback skips Markdown symbols, code blocks, raw URLs and numeric citations. It shortens paths to filenames and reads common symbols as words. The transcript preserves the original text for copying.
 
-Studio starts the Cline worker and loads the cached Whisper model in the background. It starts the voice server and audio player on demand when there is speech to play. No separate WhisperWriter window, VS Code session or Cline Desktop process is required. The microphone only opens when you start recording. Studio waits for about 540 ms of silence after speech before transcribing. Completed replies play one at a time. The speaking shape reacts to the report, even when you switch agents or send a typed message. Press **Space** or click **Talk** to open the microphone. The current report stops when the voice detector hears speech. Silence leaves it playing. Other reports stay queued until capture ends. Headphones help keep speaker playback out of the microphone. **Stop audio** clears playback and the queue. Code fences stay on screen.
+Studio starts the Cline worker and warms up Whisper and Piper in separate local processes. Piper renders a short sample in memory and discards it silently. Studio starts the audio player when a reply is ready to speak. No separate WhisperWriter window, VS Code session or Cline Desktop process is required.
+
+Press **Space** or click **Talk** to open the microphone. Studio waits for about 540 ms of silence before transcribing. Detected speech interrupts the current report and discards its remaining sentences. Other reports stay queued until capture ends. Switching agents or typing to another agent leaves playback alone. **Stop audio** clears playback and the queue. Headphones help keep speaker playback out of the microphone.
+
+In **Chat**, Studio sends complete sentences of plain prose to Piper as Cline generates them. Formatted content can delay speech until the final answer. Studio saves the completed reply once. A turn that fails or gets cancelled can already have spoken some words. Chat uses the same model, conversation, memory settings and workspace as the other modes. To read files or perform actions, switch back to **Plan** or **Act**. These modes wait for the final answer before reading it aloud. Their separate approval and progress cues still work.
 
 **Read replies** applies to the selected agent. Independent agents start with speech on and children start muted. Studio remembers the setting for independent agents across sessions and restarts. Turning it off silences that agent's replies and cues, including any still in the queue. **Stop audio** applies to all agents.
 
 - Windows speech announces manual approvals locally, once per tool type per turn. Repeated requests still need a decision on screen. Auto-approved requests skip the approval cue. Pending approval cues take priority after the current speaker finishes.
 - Local progress updates group related operations such as file reads and code searches. Studio announces a group at most once per turn and drops outdated updates. Cues omit commands, paths and tool output.
-- Studio reads the final Cline reply with [Piper](https://pypi.org/project/piper-tts/), using a local English voice. For long replies, the first phrase plays while the next part is prepared. Windows SAPI handles short cues and takes over if Piper is missing or fails. Playback runs at 1.2× speed. Neither speech engine sends reply text to an online service.
+- Studio sends [Piper](https://pypi.org/project/piper-tts/) audio directly to ffplay through a private pipe at 1.2× speed. It prepares the next segment during playback. Windows SAPI handles short cues and takes over when Piper is unavailable. Studio will try to restart a crashed renderer on the next reply. Neither speech engine sends reply text to an online service.
 
 The Studio SDK host uses local mode with no telemetry service configured. Approved tools can still access the network.
+
+### Performance
+
+Expand **Performance** below the avatar to see the selected chat's latest turn. Timings stay in memory and reset when Studio closes. The panel shows a dash when a measurement is unavailable, for example when the agent is muted or uses Windows speech.
+
+| Reading | What Studio measures |
+| --- | --- |
+| End detection | Last detected voice frame to transcription start. |
+| Transcription | Whisper processing and handoff to Studio for an automatically sent voice message. |
+| First text | First SDK model request to its first public text fragment. Reasoning and tool data stay out of speech. |
+| First synthesis | Time Piper took to render the first segment. |
+| First audio | Last detected voice frame or typed submission to the first non-silent reply frame reported by ffplay. This includes waiting behind other speakers. Audio hardware can add delay. |
+| Turn complete | Dispatch to the final result, including tools and approval waits. Playback can continue afterward. |
+
+Some intervals overlap. Compare similar prompts in the same mode and separate first requests from follow-ups with a warm model.
 
 ### Voice input recovery
 

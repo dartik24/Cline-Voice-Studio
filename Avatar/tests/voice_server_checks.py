@@ -14,6 +14,26 @@ import voice_server as voice
 
 
 class VoiceTests(unittest.TestCase):
+    def test_persistent_renderer_reuses_voice_and_returns_pcm_without_playback(self):
+        import base64
+        import io
+        import piper_worker
+        class FakeVoice:
+            def synthesize_wav(self,text,wav):
+                wav.setparams((1,2,22050,0,"NONE",""))
+                wav.writeframes(b"\x01\x00"*100)
+        incoming = io.StringIO('{"id":1,"text":"First"}\n{"id":2,"text":"Second"}\n')
+        outgoing = io.StringIO()
+        with patch.object(piper_worker,"piper_voice",return_value=FakeVoice()) as load:
+            piper_worker.serve(incoming,outgoing)
+        load.assert_called_once()
+        ready,first,second = map(json.loads,outgoing.getvalue().splitlines())
+        self.assertTrue(ready["ready"])
+        self.assertEqual([first["id"],second["id"]],[1,2])
+        self.assertEqual(len(base64.b64decode(second["pcm"])),200)
+        self.assertEqual(first["rate"],22050)
+        self.assertNotIn("First",outgoing.getvalue())
+
     def test_player_uses_requested_speed_without_playing_audio(self):
         with patch.object(voice.subprocess,"Popen") as start, patch.object(voice.speech_meter,"follow"):
             player = start.return_value.__enter__.return_value

@@ -49,6 +49,7 @@ def _line(text):
 
 def speech_text(text):
     text = unicodedata.normalize("NFKC", html.unescape(text))
+    text = re.sub(r"(?is)<(think|thinking|reasoning)\b[^>]*>.*?(?:</\1>|$)", " ", text)
     text = re.sub(r"(\x60{3,}|~{3,}).*?(?:\1|$)", " ", text, flags=re.S)
     text = re.sub(r"(?is)<pre\b[^>]*>.*?(?:</pre>|$)", " ", text)
     lines = []
@@ -59,3 +60,34 @@ def speech_text(text):
                 lines[-1] += "."
             lines.append(line)
     return " ".join(lines)
+
+
+class Sentences:
+    """Queue complete prose once. Leave rich text and ambiguous endings for final cleanup."""
+    def __init__(self):
+        self.buffer = ""
+        self.prefix = ""
+        self.hold = False
+
+    def feed(self, delta):
+        if self.hold:
+            return ""
+        self.buffer += delta
+        if len(self.buffer)>4096 or re.search(r"[\x60~<>\[\]|]|https?://|www\.", self.buffer, re.I):
+            self.hold = True
+            return ""
+        # Require following whitespace. Keep decimals and common titles together.
+        cuts = [m.end() for m in re.finditer(r"[.?!。！？](?=\s)",self.buffer)
+                if not re.search(r"\b(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof|vs|e\.g|i\.e)\.$",self.buffer[:m.end()])]
+        if not cuts:
+            return ""
+        end = cuts[-1]
+        part = speech_text(self.buffer[:end])
+        self.buffer = self.buffer[end:].lstrip()
+        self.prefix = (self.prefix+" "+part).strip()
+        return part
+
+    def finish(self, final):
+        cleaned = speech_text(final)
+        # A retry may rewrite the answer. Do not replay an uncertain prefix.
+        return cleaned[len(self.prefix):].strip() if cleaned.startswith(self.prefix) else ""

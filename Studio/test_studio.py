@@ -29,12 +29,15 @@ class FakeRuntime(QObject):
 
 class Silent(QObject):
     finished = pyqtSignal(bool)
+    timing = pyqtSignal(dict)
 
     def __init__(self, parent):
         super().__init__(parent)
         self.say = Mock()
         self.cue = Mock()
         self.stop = Mock()
+        self.append = Mock(return_value=True)
+        self.seal = Mock()
 
 
 class Desktop(unittest.TestCase):
@@ -911,6 +914,125 @@ class Desktop(unittest.TestCase):
         w.speech.finished.emit(True)
         w.speech.say.assert_called_with("Second report.")
         self.assertEqual(w.orb.speaker, 1)
+
+    def test_chat_early_speech_is_not_replayed_and_timing_is_per_turn(self):
+        w = self.win
+        a,b = w.sessions
+        w.mode.setCurrentText("Chat")
+        w.run(a,"hello")
+        self.assertEqual(w.runtime.messages[-1]["mode"],"chat")
+        self.assertIn("editor",w.runtime.messages[-1]["disabled"])
+        self.assertFalse(w.runtime.messages[-1]["allowShell"])
+        self.reply(a,"first_text",ms=125)
+        self.reply(a,"delta",text="One complete sentence. Two")
+        w.speech.say.assert_called_once_with("One complete sentence.",stream=True)
+        w.speech.timing.emit({"synthesis":72,"first_audio":True})
+        self.reply(a,"delta",text=" more words.")
+        self.reply(a,"final",text="One complete sentence. Two more words.")
+        w.speech.finished.emit(True)
+        w.speech.append.assert_called_once_with("Two more words.")
+        w.speech.seal.assert_called_once()
+        self.assertEqual(w.speech.say.call_count,1)
+        self.assertEqual(a.messages[-1],["Cline","One complete sentence. Two more words."])
+        w.performance.toggle.click()
+        self.assertIn("125 ms",w.performance.details.text())
+        self.assertIn("72 ms",w.performance.details.text())
+        self.choose(1)
+        self.assertNotIn("125 ms",w.performance.details.text())
+        self.assertEqual(b.mode,"act")
+
+    def test_chat_interruption_drops_remaining_speech_but_keeps_transcript(self):
+        w = self.win
+        s = w.active
+        w.mode.setCurrentText("Chat")
+        w.run(s,"answer")
+        self.reply(s,"delta",text="First sentence. Another sentence. More")
+        w.stop_audio()
+        self.reply(s,"delta",text=" details. Last")
+        self.reply(s,"final",text="First sentence. Another sentence. More details. Last")
+        self.assertEqual(w.speech.say.call_count,1)
+        self.assertFalse(w.audio)
+        self.assertIn("More details.",s.messages[-1][1])
+        w.mode.setCurrentText("Act")
+        w.run(s,"task")
+        self.reply(s,"delta",text="Tentative. Never speak this.")
+        self.assertEqual(w.speech.say.call_count,1)
+
+    def test_streams_queue_behind_other_agents_and_skip_code(self):
+        w = self.win
+        a,b = w.sessions
+        w.run(a,"task")
+        self.reply(a,"final",text="Agent one report.")
+        self.choose(1)
+        w.mode.setCurrentText("Chat")
+        w.run(b,"explain")
+        self.reply(b,"delta",text="Ask Dr. Green about version 1.")
+        self.assertFalse(w.audio)
+        self.reply(b,"delta",text="5 today. More")
+        self.reply(b,"delta",text=" details. Then")
+        self.reply(b,"delta",text=" <think>do not read this.</think> and ~~~code.~~~")
+        self.reply(b,"final",text="Ask Dr. Green about version 1.5 today. More details. Then <think>do not read this.</think> and ~~~code.~~~")
+        self.assertEqual(len(w.audio),1)
+        w.speech.stop.assert_not_called()
+        w.speech.finished.emit(True)
+        w.speech.say.assert_called_with("Ask Dr. Green about version 1.5 today. More details. Then and")
+
+    def test_voice_timings_do_not_leak_between_turns_or_enter_history(self):
+        w = self.win
+        s = w.active
+        now = time.perf_counter()
+        w.entry.setPlainText("first")
+        w.submit((now-.7,now-.16))
+        self.reply(s,"final",text="First answer.")
+        self.assertGreaterEqual(s.performance.values["Transcription"],150)
+        self.assertEqual(s.performance.values["End detection"],540)
+        w.run(s,"typed")
+        w.speech.timing.emit({"first_audio":True})
+        self.assertEqual(s.performance.values,{})
+        self.assertNotIn("performance",json.loads((w.history_dir/(s.id+".json")).read_text(encoding="utf8")))
+
+    def test_renderer_reuses_process_ignores_stale_pcm_and_recovers(self):
+        from narration import Narrator
+        renderer = Narrator(self.win)
+        self.addCleanup(renderer.shutdown)
+        renderer.script = self.base/"fake_render.py"
+        renderer.script.write_text(
+            "import json,sys,base64\n"
+            "print(json.dumps(dict(ready=True)))\n"
+            "for line in sys.stdin:\n"
+            "    row=json.loads(line)\n"
+            "    if row['text']=='crash': sys.exit(3)\n"
+            "    print(json.dumps(dict(id=row['id'],pcm=base64.b64encode(row['text'].encode()).decode(),ms=42,rate=22050)))\n",
+            encoding="utf8")
+        player = Mock()
+        player.bytesToWrite.return_value = 0
+        player.canReadLine.return_value = False
+        renderer.open_player = lambda rate:setattr(renderer,"player",player)
+        renderer.windows.say = Mock()
+        renderer.start()
+        self.wait(lambda:renderer.ready)
+        original = renderer.worker
+        renderer.say("obsolete")
+        renderer.stop()
+        renderer.say("hello",stream=True)
+        self.wait(lambda:player.write.called)
+        player.write.assert_called_once_with(b"hello")
+        self.assertTrue(renderer.append("world"))
+        self.wait(lambda:player.write.call_count==2)
+        self.assertIs(renderer.worker,original)
+        player.closeWriteChannel.assert_not_called()
+        renderer.seal()
+        player.closeWriteChannel.assert_called_once()
+        renderer.done(player,True)
+        renderer.say("crash")
+        self.wait(lambda:renderer.windows.say.called)
+        renderer.windows.say.assert_called_once_with("crash",local=True)
+        renderer.say("recovered")
+        self.wait(lambda:player.write.call_count==3)
+        self.assertIsNot(renderer.worker,original)
+        player.write.assert_called_with(b"recovered")
+        renderer.shutdown()
+        self.assertIsNone(renderer.worker)
 
     def test_only_detected_voice_interrupts_and_preserves_the_queue(self):
         w = self.win
