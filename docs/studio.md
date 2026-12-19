@@ -4,7 +4,7 @@
 
 ## Using Studio
 
-1. Studio checks `http://127.0.0.1:11434/api/tags`, reuses a running Ollama server, or starts `ollama.exe serve` in the background on the local address. It waits for the model list before enabling Send. Ollama stays available after Studio closes. Choose a model or type its installed name. For new conversations Studio uses the preferred model if installed, otherwise the first available model. Saved chats retain their model.
+1. Studio checks `http://127.0.0.1:11434/api/tags` by default. Set `OLLAMA_HOST` before launch to choose a different server for model discovery, chat and context management. Studio can start Ollama automatically on a local HTTP loopback address. Start remote servers and HTTPS proxies separately. A remote endpoint receives model inputs and disables automatic exchange summaries. Studio waits for the model list before enabling Send. Ollama stays available after Studio closes. Saved chats retain their model.
 2. On a fresh setup, Agent 01 starts in the existing `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change the folder or model after a conversation starts.
 3. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
 4. Press **Space** with an empty composer, or click the center shape and pause after speaking. A second press cancels recording. Speech sends automatically when the input is empty. With an existing draft, the transcript is appended for review. **Enter** sends and **Shift+Enter** adds a line.
@@ -69,6 +69,12 @@ Choose the project folder you want the agent to start from. On the first task, S
 
 Pick a project directory with enough disk space for a copy. Studio skips symbolic links, junctions, version control metadata, common virtual environments, `node_modules`, Python bytecode caches and common credential files such as `.env` and private keys. Other sensitive files may still be copied. The file tools check requested paths against the working copy.
 
+New copies also skip generated directories such as `dist`, `build` and `target`. Studio reads root and nested `.gitignore` files even outside Git repositories. The rules apply to files regardless of Git tracking status. Add large datasets to those rules before starting the chat. During review, new ignore rules hide new matching files. Studio continues to review files from the original copy so an ignore rule cannot turn them into deletions.
+
+Each new working copy, including each child's, is limited to 512 MiB and 50,000 files by default. If either limit is exceeded, Studio reports the problem and removes the incomplete copy. Choose a smaller folder, adjust your ignore rules or set `$env:STUDIO_SANDBOX_MAX_MB = "1024"` before launching from PowerShell to allow up to 1 GiB per copy. These limits apply during copying. They do not limit later disk usage by tools.
+
+Repeated reviews reuse file hashes in memory while file identity, size and timestamps match. A merge reads the selected files again before applying changes.
+
 ### Sandbox and global commands
 
 Select the agent and open **Tools and approvals**. The two command rows have independent access and approval rules. New agents start with **Sandbox commands** enabled and **Global commands** disabled. You can enable both or neither.
@@ -77,7 +83,9 @@ Select the agent and open **Tools and approvals**. The two command rows have ind
 
 For a local Python dependency, place a compatible pure Python wheel in the project before the first turn or in **Open sandbox** afterward. Ask the agent to install that wheel using the sandbox command. Studio copies supported `-none-any.whl` package files into `vendor` in the working copy. It creates no virtual environment, changes no global packages, runs no package code and downloads no dependencies. The project needs to support imports from `vendor`. Native extensions, install scripts and overwriting existing files are unsupported. Review package files before merging or running them.
 
-**Global commands** lets the agent start a Windows shell with your account permissions. A command can affect files outside the working copy before you merge. Enabling this tool requires confirmation. Disabling it rejects pending shell requests. Already started commands can finish. On upgrade, the previous command setting follows the command type each agent previously used.
+Studio rejects unrecognized tool arguments and rechecks file targets when each operation starts, including edits queued in a batch. These checks run in the app. The working copy does not provide operating system isolation.
+
+**Global commands** lets the agent start a Windows shell with your account permissions. A command can affect files outside the working copy before you merge. Studio asks for confirmation when you enable the shell or turn on automatic shell approval globally, for one agent or for one chat. Switching back to an inherited setting that allows automatic approval also requires confirmation. Choosing **No** leaves the dialog open without saving. Saving can immediately run pending commands in this chat. Disabling the tool rejects pending shell requests. Already started commands can finish.
 
 ## Context usage
 
@@ -140,6 +148,10 @@ Studio allows 64 KiB of global note text as stored, excluding SQLite metadata an
 Ask an agent to search the web for a topic. In either Plan or Act mode, the local model can call **Search the web**. Review the query and click **Approve once**, or set automatic approval in **Tools and approvals**. The query goes to DuckDuckGo over HTTPS. No API key or browser is required. Keep private information out of queries.
 
 Studio shows up to five result titles and links in the chat and returns the snippets to the model. These links are search results, not a record of pages read. In Act mode the separate **Fetch web content** tool can open a known URL for closer review. If the service is unavailable or blocks the request, Studio reports the failed search to the model.
+
+**Fetch web content** accepts public HTTP and HTTPS destinations only. Studio blocks local and private addresses, including loopback and link-local services. It checks all returned DNS addresses when connecting and repeats the checks on each redirect, up to four redirects. A hostname may pass the approval screen and then fail if it resolves to a private address. These limits apply to the fetch tool. They do not restrict your local Ollama connection or a separately approved Windows shell.
+
+Review the entire URL, including query parameters, before approving. A public site can receive sensitive data in a URL. Leave web tools on **Ask first** when working with private material.
 
 ## Agent tools
 
@@ -208,7 +220,8 @@ If the message mentions `small.en`, merge any work you want to keep, close Studi
 ## Development and troubleshooting
 
 - **Python environment** - A fresh setup uses a single `.venv` at the repository root. Existing installations with a separate WhisperWriter environment can still set `WHISPER_PYTHON` to its `python.exe` and use the root `.venv` for speech. The launchers also recognize the older adjacent WhisperWriter layout. Use a separate checkout if the existing environment is incompatible.
-- **No models listed** - Check `ollama list`, then check the local service with `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Choose a locally installed model that supports tools. Start a new session before changing the model for an existing chat.
+- **SDK stopped** - Check `%LOCALAPPDATA%\ClineVoiceStudio\worker.log`. Studio keeps the current log and two previous logs of about 1 MiB each. It excludes chat protocol messages. Stack traces and other diagnostic lines may contain filenames or sensitive details, so review them before sharing.
+- **No models listed** - Check `ollama list`, then check the local service with `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. If you set `OLLAMA_HOST`, use that address instead. Choose a locally installed model that supports tools. Start a new session before changing the model for an existing chat.
 - **Microphone** - Run setup without `--no-model` to cache `small.en` under the Windows account that runs Studio. Check that Windows allows microphone access for desktop apps. English speech uses CPU inference.
 - **Playback** - Check `ffplay -version` from the same terminal you use for Studio. Windows speech fallback needs an installed SAPI voice. If the shortcut fails silently, run `& ".\Start Studio.cmd"` in PowerShell to see console errors.
 - **SDK dependencies** - Close Studio before reinstalling. Run `npm.cmd ci --prefix Studio --ignore-scripts` at the repository root to restore dependencies from the lockfile. The SDK is pinned to `0.2.3`.

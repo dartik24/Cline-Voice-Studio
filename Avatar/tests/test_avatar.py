@@ -21,6 +21,20 @@ import speech_meter
 
 
 class TestAvatar(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(speech_meter,"_stop",bytearray(16)))
+
+    def test_whisper_rejects_corrupt_cache_offline(self):
+        import whisper_model
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp)/"config.json"
+            config.write_bytes(b"corrupt")
+            with patch("huggingface_hub.hf_hub_download",return_value=str(config)) as fetch:
+                with self.assertRaisesRegex(ValueError,"checksum"):
+                    whisper_model.verified_model()
+                fetch.assert_called_once_with(whisper_model.REPO,"config.json",
+                    revision=whisper_model.REVISION,local_files_only=True,force_download=False)
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

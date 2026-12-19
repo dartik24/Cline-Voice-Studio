@@ -14,7 +14,6 @@ import threading
 import pythoncom
 import pywintypes
 import win32com.client
-import win32event
 import win32pipe
 
 import speech_meter
@@ -22,7 +21,6 @@ from spoken import speech_text
 
 SPEECH_SPEED = 1.2
 MODEL = Path(__file__).resolve().parents[1] / "models/piper/en_US-lessac-medium.onnx"
-SPEECH_EVENT = r"Local\ModelPlayground-StopSpeech"
 
 
 @lru_cache(maxsize=1)
@@ -160,21 +158,18 @@ def speak_now(text: str, local=False, parent_pipe=None) -> str:
     if not text.strip():
         return "No text provided."
 
-    stop = win32event.CreateEvent(None, True, False, SPEECH_EVENT)
-    win32event.ResetEvent(stop)
+    token = speech_meter.standalone_token() if parent_pipe is None else None
 
     def interrupted():
-        if win32event.WaitForSingleObject(stop, 0) == win32event.WAIT_OBJECT_0:
-            return True
-        if parent_pipe is not None:
-            # A blocking os.read on stdin can stall NumPy's native DLL import
-            # during Piper startup. Poll the Windows pipe without taking that lock.
-            try:
-                win32pipe.PeekNamedPipe(parent_pipe, 0)
-            except pywintypes.error as exc:
-                if exc.winerror in (109, 232, 233):  # Broken, closing or disconnected pipe.
-                    return True
-                raise
+        if parent_pipe is None:
+            return token != speech_meter.standalone_token()
+        # Poll this playback's private pipe without holding the native import lock.
+        try:
+            win32pipe.PeekNamedPipe(parent_pipe, 0)
+        except pywintypes.error as exc:
+            if exc.winerror in (109, 232, 233):  # Broken, closing or disconnected pipe.
+                return True
+            raise
         return False
 
     try:
@@ -183,7 +178,6 @@ def speak_now(text: str, local=False, parent_pipe=None) -> str:
         return play_reply(text, interrupted, local)
     finally:
         speech_meter.clear()
-        stop.Close()
 
 
 def speak_from_app(local=False):

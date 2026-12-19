@@ -1,7 +1,8 @@
 import {createContextCompactionPrepareTurn, createSessionCompactionState,
         projectSessionCompactionState} from "@cline/sdk";
 
-const baseUrl = "http://127.0.0.1:11434";
+// Runtime supplies the same normalized OLLAMA_HOST used for Qt model discovery.
+const baseUrl = process.env.STUDIO_OLLAMA_URL ?? "http://127.0.0.1:11434";
 
 function automaticWindow(modelId, info, vram) {
   const configured = Number(info.parameters?.match(/^num_ctx\s+(\d+)/m)?.[1]);
@@ -16,6 +17,7 @@ function automaticWindow(modelId, info, vram) {
 }
 
 export async function modelConfig(modelId, {context, vram, parentId}={}) {
+  if (!baseUrl) throw Error("Invalid OLLAMA_HOST. Check the Studio configuration.");
   let info = {};
   try {
     const res = await fetch(baseUrl+"/api/show", {method:"POST", signal:AbortSignal.timeout(2000),
@@ -31,7 +33,8 @@ export async function modelConfig(modelId, {context, vram, parentId}={}) {
   const knownModels = {[modelId]:{contextWindow}};
   if (vision) knownModels[modelId].capabilities = ["images","tools"];
   const provider = {providerId:"ollama", modelId, baseUrl, knownModels};
-  const local = Boolean(info.details?.format || info.model_info?.["general.architecture"])
+  const local = ["127.0.0.1","localhost","[::1]"].includes(new URL(baseUrl).hostname)
+    && Boolean(info.details?.format || info.model_info?.["general.architecture"])
     && !info.remote_host && !info.remote_model && !/[:-]cloud$/i.test(modelId);
   const config = {...provider, compaction:{enabled:true, strategy:"agentic",
     preserveRecentTokens:Math.floor(contextWindow/5), summarizer:{...provider, maxOutputTokens:2048}}};

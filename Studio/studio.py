@@ -1597,6 +1597,7 @@ class Studio(QWidget):
             self.deleted(msg)
             return
         if kind == "offline":
+            hint = " Check "+msg["log"]+" for diagnostics." if msg.get("log") else ""
             self.pending_summaries.clear()
             self.child_deletion = None
             for session in self.sessions:
@@ -1615,8 +1616,8 @@ class Studio(QWidget):
                 if s.busy:
                     s.redirect = None
                     self.receive(dict(id=s.id, turn=s.turn, type="error",
-                                      text="SDK stopped. Check Node.js and the Studio dependencies."))
-            self.footer.setText("SDK disconnected. Your next message will restart it.")
+                                      text="SDK stopped. Check Node.js and the Studio dependencies."+hint))
+            self.footer.setText("SDK disconnected. Your next message will restart it."+hint)
             self.render()
             return
         s = next((s for s in self.sessions if s.id == msg.get("id")), None)

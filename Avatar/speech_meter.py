@@ -1,5 +1,6 @@
 """Share playback state between the voice process and the avatar."""
 import mmap
+import os
 import struct
 import time
 
@@ -12,8 +13,18 @@ FILTER = (
 )
 _SAMPLE = struct.Struct("dd")
 _COUNT = 48
-_levels = mmap.mmap(-1, _COUNT * _SAMPLE.size, tagname=r"Local\ModelPlayground-VoiceLevels")
-READBACK_NAME = r"Local\ModelPlayground-AvatarReadback"
+_levels = mmap.mmap(-1, _COUNT * _SAMPLE.size, tagname=r"Local\ClineVoiceStudio-VoiceLevels")
+READBACK_NAME = r"Local\ClineVoiceStudio-AvatarReadback"
+_stop = mmap.mmap(-1,16,tagname=r"Local\ClineVoiceStudio-McpStop")
+
+
+def stop_standalone():
+    """Interrupt existing standalone MCP calls without affecting app playback."""
+    _stop[:] = os.urandom(16)
+
+
+def standalone_token():
+    return _stop[:]
 
 
 def readback_flag():

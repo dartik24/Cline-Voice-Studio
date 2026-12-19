@@ -6,6 +6,9 @@ import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:
 import {fileURLToPath} from "node:url";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
+import {z} from "zod";
+import ignore from "ignore";
+import {publicUrl} from "./public_web.mjs";
 
 const skipped = /^(?:\.git|\.hg|\.svn|\.venv.*|venv|node_modules|__pycache__|\.env(?:\..*)?|\.npmrc|\.pypirc|.*\.(?:pem|key|pfx|p12))$/i;
 
@@ -43,20 +46,68 @@ async function saveBase(id, source, files) {
   }
 }
 
-// Hash the actual copy so edits in the source during copying cannot change the baseline.
-async function scan(source, target, files, signal, prefix="", child=false) {
-  for (const item of await readdir(source, {withFileTypes:true})) {
+// Bounded, process-local review cache. Merge and rollback always hash fresh bytes.
+const hashes = new Map();
+async function reviewHash(path) {
+  const s = await lstat(path,{bigint:true});
+  if (!s.isFile()) throw Error("File changed while scanning: "+basename(path));
+  // Identity survives the staging directory rename. Include change time so a
+  // replacement or a restored modification time doesn't normally hit the cache.
+  const key = [s.dev,s.ino || path,s.birthtimeNs,s.size,s.mtimeNs,s.ctimeNs].join(":");
+  let hash = hashes.get(key);
+  if (!hash) hash = await fingerprint(path);
+  hashes.delete(key);
+  hashes.set(key,hash);
+  if (hashes.size>50000) hashes.delete(hashes.keys().next().value);
+  return hash;
+}
+
+const generated = /^(?:dist|build|target|\.git-worktrees|\.worktrees|\.git-cache|\.gradle|\.next|\.pytest_cache|\.mypy_cache|\.ruff_cache)$/i;
+function ignored(key,dir,rules) {
+  for (const {prefix,matcher} of rules) {
+    const name = key.slice(prefix.length).split(sep).join("/")+(dir?"/":"");
+    const result = matcher.test(name);
+    if (result.ignored || result.unignored) return result.ignored;
+  }
+  return false;
+}
+
+async function scan(source,target,state,prefix="",rules=[],excludedParent=false) {
+  const {signal,files,child,tracked} = state;
+  const entries = await readdir(source,{withFileTypes:true});
+  const config = entries.find(e=>e.name===".gitignore" && e.isFile());
+  if (config) {
+    const path = join(source,config.name);
+    const info = await lstat(path);
+    if (!info.isFile() || info.nlink>1 || info.size>1024*1024)
+      throw Error("Expected a regular .gitignore up to 1 MiB in "+source);
+    const matcher = ignore().add(await readFile(path,"utf8"));
+    rules = [{prefix:prefix ? prefix+sep : "",matcher},...rules];
+  }
+  for (const item of entries) {
     signal?.throwIfAborted();
     const key = join(prefix, item.name);
     const from = join(source, item.name), to = target && join(target, item.name);
     if (skipped.test(item.name) || item.name.startsWith(".studio-merge-") || item.isSymbolicLink()) continue;
     if (target && (!relative(data, from) || excluded.some(dir => !(child && dir === root) && inside(dir, from)))) continue;
+    const omit = excludedParent || (item.isDirectory() && generated.test(item.name))
+      || ignored(key,item.isDirectory(),rules);
+    // A new ignore rule must never turn an existing baseline file into a deletion.
+    if (omit && !tracked?.has(key)) continue;
     if (item.isDirectory()) {
       if (to) await mkdir(to);
-      await scan(from, to, files, signal, key, child);
+      await scan(from,to,state,key,rules,omit);
     } else if (item.isFile()) {
-      if (to) await copyFile(from, to);
-      files.set(key, await fingerprint(to || from));
+      if (to) {
+        const info = await lstat(from);
+        if (!info.isFile()) throw Error("File changed while copying: "+key);
+        if (state.bytes+info.size>state.limit || files.size>=50000)
+          throw Error("Sandbox exceeds "+state.mb+" MiB or 50,000 files. Exclude large folders in .gitignore, select a smaller folder or adjust STUDIO_SANDBOX_MAX_MB.");
+        await copyFile(from,to);
+        state.bytes += (await lstat(to)).size;
+        if (state.bytes>state.limit) throw Error("Sandbox grew beyond "+state.mb+" MiB. Review .gitignore and try again.");
+      }
+      files.set(key,await reviewHash(to || from));
     }
   }
 }
@@ -92,7 +143,10 @@ export async function workspace(msg, signal) {
   const tmp = await mkdtemp(join(root, ".preparing-"+msg.id+"-"));
   try {
     const files = new Map();
-    await scan(source, tmp, files, signal, "", Boolean(msg.parentId));
+    const mb = Number(process.env.STUDIO_SANDBOX_MAX_MB || 512);
+    if (!Number.isSafeInteger(mb) || mb<1 || !Number.isSafeInteger(mb*1024*1024))
+      throw Error("STUDIO_SANDBOX_MAX_MB must be a positive whole number of MiB.");
+    await scan(source,tmp,{files,signal,child:Boolean(msg.parentId),bytes:0,mb,limit:mb*1024*1024});
     signal.throwIfAborted();
     await saveBase(msg.id, source, files);
     await rename(tmp, dest);
@@ -103,13 +157,13 @@ export async function workspace(msg, signal) {
   return realpath(dest);
 }
 
-async function fileHash(dir, key) {
+async function fileHash(dir, key, cached=false) {
   if (!validPath(dir, key)) throw Error("Unsafe file path: "+key);
   const file = join(dir, key);
   try {
     const info = await lstat(file);
     if (!info.isFile()) throw Error("Expected a regular file: "+key);
-    return await fingerprint(file);
+    return cached ? await reviewHash(file) : await fingerprint(file);
   } catch (err) {
     if (err.code === "ENOENT") return null;
     throw err;
@@ -132,7 +186,14 @@ async function changes(msg) {
     throw Error("This older sandbox has no original file hashes. Use Open sandbox to copy files manually before closing.");
   }
   const current = new Map(), files = [];
-  await scan(copy, null, current);
+  const tracked = new Set(base.keys());
+  for (const key of base.keys()) {
+    for (let dir=dirname(key); dir!=="." && !tracked.has(dir); dir=dirname(dir)) {
+      if (isAbsolute(dir)) throw Error("Invalid baseline path.");
+      tracked.add(dir);
+    }
+  }
+  await scan(copy,null,{files:current,tracked});
   for (const key of [...new Set([...base.keys(), ...current.keys()])].sort()) {
     const before = base.get(key) ?? null, after = current.get(key) ?? null;
     if (before === after) continue;
@@ -144,7 +205,7 @@ async function changes(msg) {
       throw Error("Cannot merge protected path: "+key);
     let kind = after === null ? "Delete" : before === null ? "Add" : "Update";
     try {
-      const original = await fileHash(source,key);
+      const original = await fileHash(source,key,true);
       if (original === after) continue;
       if (original !== before || !validPath(copy,key)) kind = "Conflict";
     } catch { kind = "Conflict"; }
@@ -233,51 +294,55 @@ function validPath(root, raw) {
   }
 }
 
+// Review new SDK fields explicitly. Never infer which fields carry paths by name.
+const text = z.string().min(1);
+const line = z.int().positive().nullish();
+const position = z.int().min(1).max(1048576).optional();
+const document = {path:text.max(1024),offset:z.int().nonnegative().optional()};
+const file = z.union([text,...["path","file_path","filePath"].map(key=>
+  z.strictObject({[key]:text,start_line:line,end_line:line}))]);
+const files = z.union([file,z.array(file).min(1)]);
+const schemas = {
+  read_files:z.union([files,z.strictObject({files})]),
+  search_codebase:z.strictObject({queries:z.array(text).min(1)}),
+  editor:z.strictObject({path:text,new_text:z.string(),old_text:z.string().nullish(),insert_line:z.int().nullish()}),
+  apply_patch:z.union([text,z.strictObject({input:text})]),
+  run_commands:z.strictObject({commands:z.array(text).min(1)}),
+  sandbox_command:z.strictObject({operation:z.enum(["list","stat","mkdir","install_wheel"]),path:text}),
+  read_pdf:z.strictObject({...document,start_page:position,end_page:position}),
+  read_document:z.strictObject({...document,start:position,end:position}),
+  read_spreadsheet:z.strictObject({...document,sheet:z.string().max(128).optional(),
+    start_row:position,end_row:position,start_column:position}),
+  delegate_tasks:z.strictObject({tasks:z.array(text.max(4000)).min(1).max(3),
+    agent_numbers:z.array(z.int().nonnegative()).min(1).max(3).optional()}),
+  delete_children:z.strictObject({agent_numbers:z.array(z.int().positive()).min(1)}),
+  web_search:z.strictObject({query:text.max(400)}),
+  fetch_web_content:z.strictObject({requests:z.array(z.strictObject({url:text,prompt:text.min(2)})).min(1)})
+};
+
 export function withinWorkspace(root, tool, input) {
+  if (!Object.hasOwn(schemas,tool) || !schemas[tool].safeParse(input).success) return false;
   if (tool === "web_search") return true;
-  if (tool === "fetch_web_content") {
-    try {
-      return Array.isArray(input?.requests) && input.requests.length > 0 && input.requests.every(item => {
-        const url = new URL(item.url);
-        return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password;
-      });
-    } catch { return false; }
+  if (tool === "fetch_web_content") return input.requests.every(item=>publicUrl(item.url));
+  if (!validPath(root,".")) return false;
+  if (tool === "read_files") {
+    const requests = input.files ?? input;
+    return (Array.isArray(requests) ? requests : [requests]).every(item=>
+      validPath(root,typeof item === "string" ? item : item.path ?? item.file_path ?? item.filePath));
+  }
+  if (tool === "apply_patch") {
+    const patch = typeof input === "string" ? input : input.input;
+    const targets = [...patch.matchAll(/^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to):([^\r\n]*)/gm)];
+    return targets.length > 0 && targets.every(match=>validPath(root,match[1].trim()));
   }
   if (tool === "sandbox_command") {
-    const {operation,path} = input || {};
-    if (!["list","stat","mkdir","install_wheel"].includes(operation) || typeof path !== "string") return false;
+    const {operation,path} = input;
     if (operation === "install_wheel" && !path.endsWith("-none-any.whl")) return false;
     if (path !== "." && path.split(/[\\/]/).some(part =>
       !/^[\p{L}\p{N}_. -]+$/u.test(part) || /[. ]$/.test(part) ||
       /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) return false;
-    return validPath(root,path);
   }
-  if (!validPath(root, ".")) return false;
-  const paths = [];
-  function collect(value) {
-    if (!value || typeof value !== "object") return;
-    for (const [key, child] of Object.entries(value)) {
-      if (/^(?:.*path|cwd|directory|file|folder|working_directory)$/i.test(key)) paths.push(child);
-      else if (["paths","files"].includes(key)) {
-        for (const part of Array.isArray(child) ? child : [child]) {
-          if (typeof part === "string") paths.push(part);
-          else collect(part);
-        }
-      }
-      else collect(child);
-    }
-  }
-  if (tool === "read_files" && Array.isArray(input)) collect({files:input});
-  else if (tool === "read_files" && typeof input === "string") paths.push(input);
-  else collect(input);
-  if (tool === "apply_patch") {
-    const patch = typeof input === "string" ? input : input?.input;
-    if (typeof patch !== "string") return false;
-    for (const match of patch.matchAll(/^\s*\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(.+)$/gm))
-      paths.push(match[1].trim());
-  }
-  if (["editor","read_files","apply_patch"].includes(tool) && !paths.length) return false;
-  return paths.every(path => validPath(root, path));
+  return !Object.hasOwn(input,"path") || validPath(root,input.path);
 }
 
 // No shell or agent-supplied code. Only Studio's fixed wheel reader may start.

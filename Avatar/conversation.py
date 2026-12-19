@@ -212,8 +212,10 @@ def load_whisper():
     with _model_lock:
         if _model is None:
             os.environ["HF_HUB_OFFLINE"] = "1"
+            from whisper_model import verified_model
+            path = verified_model()
             from faster_whisper import WhisperModel
-            _model = WhisperModel("small.en", device="cpu", compute_type="int8",
+            _model = WhisperModel(path, device="cpu", compute_type="int8",
                                   local_files_only=True)
         return _model
 

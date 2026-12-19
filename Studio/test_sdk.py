@@ -45,7 +45,8 @@ class SDK(unittest.TestCase):
 
     def start(self):
         self.inbox = queue.Queue()
-        env = dict(os.environ, STUDIO_PYTHON=sys.executable, CLINE_DIR=str(self.base/"sdk"), CLINE_DATA_DIR=str(self.base/"sdk/data"))
+        env = dict(os.environ, STUDIO_PYTHON=sys.executable, STUDIO_OLLAMA_URL="http://localhost:11500",
+                   CLINE_DIR=str(self.base/"sdk"), CLINE_DATA_DIR=str(self.base/"sdk/data"))
         self.proc = subprocess.Popen(["node", "--import", "./mock_sdk.mjs", "worker.mjs"],
                                      cwd=ROOT, env=env, text=True, encoding="utf-8",
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -114,6 +115,64 @@ class SDK(unittest.TestCase):
         self.send(a,prompt="inspect uploads",attachments=[dict(name="image.png",image="data:image/png;base64,AAAA")])
         self.assertFalse(self.take("ready",a)["vision"])
         self.assertIn("vision",self.take("error",a)["text"])
+
+    def test_worker_ignores_malformed_lines(self):
+        self.proc.stdin.write('null\n[]\n"hello"\n42\n{\n{}\n')
+        a = uuid.uuid4().hex
+        self.send(a)
+        self.take("ready",a)
+        self.take("final",a)
+
+    def test_unrecognized_search_parameters_never_reach_approval(self):
+        a = uuid.uuid4().hex
+        (self.base/"sample.txt").write_text("needle in this sandbox")
+        self.send(a,prompt="probe document "+json.dumps(dict(name="search_codebase",
+                  arguments=dict(queries=["needle"],root="elsewhere"))))
+        self.take("ready",a)
+        self.take("final",a)
+        self.send(a,turn=2,prompt="probe document "+json.dumps(dict(name="search_codebase",
+                  arguments=dict(queries=["needle"]))))
+        req = self.take("approval",a)
+        self.send(a,"answer",turn=2,token=req["token"],approve=True)
+        self.assertFalse(self.take("activity",a)["failed"])
+        self.assertIn("sample.txt",self.take("final",a)["text"])
+
+    def test_public_fetch_executor(self):
+        a = uuid.uuid4().hex
+        for turn,path in enumerate(("redirect","private","mixed","loopback","loop"),1):
+            with self.subTest(path=path):
+                args = dict(requests=[dict(url="https://public.test/"+path,prompt="Summarize")])
+                self.send(a,turn=turn,prompt="probe document "+json.dumps(
+                    dict(name="fetch_web_content",arguments=args)))
+                if turn == 1:
+                    self.take("ready",a)
+                req = self.take("approval",a)
+                self.send(a,"answer",turn=turn,token=req["token"],approve=True)
+                self.assertEqual(self.take("activity",a)["failed"],path!="redirect")
+                reply = self.take("final",a)["text"]
+                if path=="redirect":
+                    self.assertIn("public page marker",reply)
+                    self.assertNotIn("hidden script",reply)
+                else:
+                    self.assertIn("redirect" if path=="loop" else "public",reply.lower())
+
+    def test_recheck_editor_before_batch_execution(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="paired edits")
+        copy = Path(self.take("ready",a)["sandbox"])
+        first = self.take("approval",a)
+        self.send(a,"answer",token=first["token"],approve=True)
+        second = self.take("approval",a)
+        original = self.base/"marker.txt"
+        original.write_text("before")
+        os.link(original,copy/"first.txt")
+        self.send(a,"answer",token=second["token"],approve=True)
+        results = [self.take("activity",a) for _ in range(2)]
+        self.take("final",a)
+        self.assertEqual({r["token"]:r["failed"] for r in results},
+                         {first["token"]:True,second["token"]:False})
+        self.assertEqual(original.read_text(),"before")
+        self.assertEqual((copy/"second.txt").read_text(),"after")
 
     def test_relative_read_files_uses_the_sandbox(self):
         a = uuid.uuid4().hex

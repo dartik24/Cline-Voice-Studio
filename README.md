@@ -13,7 +13,7 @@ Whisper transcribes speech, Ollama serves the selected model, the Cline SDK hand
 > [!IMPORTANT]
 > **Merge before closing.** Each chat works in a private copy. Use **To parent...** for child edits, then **Merge...** on the parent to apply selected files to your project. Confirming exit deletes all unmerged work and temporary child chats.
 
-For local use, choose an installed Ollama model and leave web tools off. Approved searches send queries to DuckDuckGo. **Global commands** starts disabled. Enabling it lets approved shell commands access files outside the working copy with your Windows permissions. [Review the command settings](docs/studio.md#sandbox-and-global-commands).
+For local use, choose an installed Ollama model and leave web tools off. Approved searches send queries to DuckDuckGo. [Web fetches](docs/studio.md#web-search) are limited to public HTTP and HTTPS destinations. Review URLs for private information before approving. **Global commands** starts disabled. Enabling it lets approved shell commands access files outside the working copy with your Windows permissions. [Review the command settings](docs/studio.md#sandbox-and-global-commands).
 
 ## Install on Windows
 
@@ -62,6 +62,8 @@ Look for **3.11.x 64bit** in the Python output and **v24** or higher for Node. T
 
 ### 3. Download the project
 
+**If you have the source ZIP**, use **Extract All** in File Explorer. Open the extracted folder containing `Setup.cmd` in PowerShell and continue with step 4. Keep the folder in a permanent location if you plan to create a desktop shortcut.
+
 These commands create a folder under your Windows user profile and open it in PowerShell. If you've already cloned this repository, go to that folder instead.
 
 ```powershell
@@ -80,7 +82,7 @@ From the project folder, run the setup script once.
 .\Setup.cmd
 ```
 
-Setup creates a local `.venv`, checks the Python packages and installs the pinned Cline SDK dependencies. It downloads Whisper's English `small.en` model into your user cache and verifies the [Piper US English Lessac voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) (about 63 MB) under `models\piper`. You don't need to activate the virtual environment manually. Windows speech takes over if Piper is unavailable.
+Setup creates a local `.venv`, checks Python wheels against [requirements.lock](requirements.lock) and installs the locked Cline SDK dependencies. It downloads a pinned revision of Whisper's English `small.en` model into your user cache. Setup and the offline transcription process both verify the four model files by SHA-256 before use. Setup also verifies the [Piper US English Lessac voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) (about 63 MB) under `models\piper`. You don't need to activate the virtual environment manually. Windows speech takes over if Piper is unavailable.
 
 Wait for **Dependencies ready. Open Start Studio.cmd.** If setup reports an error, see [Troubleshooting](#troubleshooting). The Ollama model is a separate download.
 
@@ -103,7 +105,9 @@ Double-click **Start Studio.cmd** in File Explorer, or run the following command
 & ".\Start Studio.cmd"
 ```
 
-Studio starts the Cline worker, loads Whisper in a separate local process and checks Ollama at `127.0.0.1:11434`. If Ollama isn't running, Studio starts it in the background. Wait for **Send** to become available and choose your installed model from the **Ollama** menu. You can type while Whisper is loading.
+Studio starts the Cline worker, loads Whisper in a separate process and checks Ollama at `127.0.0.1:11434` by default. If the local server isn't running, Studio starts it in the background. Wait for **Send** to become available and choose your installed model from the **Ollama** menu. You can type while Whisper is loading.
+
+Studio honors `OLLAMA_HOST` for model discovery and chat. To use another local port, set `$env:OLLAMA_HOST = "127.0.0.1:11500"` in PowerShell before launching Studio from that window. A remote endpoint receives your model requests, including any project content in them. Start remote servers yourself. Automatic memory summaries require a local endpoint.
 
 **Optional desktop shortcut.** From the project folder, run `.\scripts\New-Shortcut.ps1`. The shortcut opens Studio without a console. To refresh an existing shortcut for this checkout after an icon update, run `.\scripts\New-Shortcut.ps1 -Refresh`. If your PowerShell policy blocks the script, you can keep using **Start Studio.cmd**. If you move the project, rename the old shortcut and run the script again.
 
@@ -146,6 +150,7 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Limit local commands | Enable **Sandbox commands** and leave **Global commands** disabled. [Web lookups are separate](docs/studio.md#sandbox-and-global-commands). |
 | Read documents | Ask about a PDF, DOCX, PPTX, XLSX, CSV or TSV in the working copy. [See examples and limits](docs/studio.md#reading-documents). |
 | Review an agent's files | Click **Open sandbox** after starting its first task. |
+| Work with large projects | Add datasets and generated files to `.gitignore`. The [sandbox copy limit](docs/studio.md#private-sandboxes) defaults to 512 MiB and 50,000 files per chat. |
 | Apply changes | Click **Merge...** while the agent is idle, check the files you want and choose **Merge selected**. |
 | Manage persistent memory | Click **Memory** by the Studio logo to search, pin, edit or delete notes and set the recall budget. |
 | End a task | Use **Manage** and select **End task and remove sandbox**. The chat stays in history. |
@@ -168,6 +173,7 @@ Open **Memory** to manage local notes. With automatic learning enabled, the sele
 | PowerShell cannot find a command | Reopen PowerShell after installation. Use `Get-Command git, py, node, npm.cmd, ollama, ffplay` to check which executables Windows finds. |
 | Setup reports an incompatible `.venv` | Verify Python 3.11 x64 and run setup in a fresh clone. Keep existing environments intact. |
 | The model list is empty | Run `ollama list`. If the service is unavailable, open Ollama and check `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Reopen Studio after downloading a model. |
+| Studio says SDK stopped | Run `Get-Content "$env:LOCALAPPDATA\ClineVoiceStudio\worker.log" -Tail 60` in PowerShell. Review diagnostic text for private information before sharing. |
 | The agent replies but cannot use tools | Choose a tool-capable model. Start a **New session** to change the model or folder for an existing conversation. |
 | Send is disabled after attaching a file | Wait for extraction or the vision check. Read the message below the input. Click the filename to remove an unreadable file or an unsupported image. |
 | A child cannot find an attached file by path | Ask about the shared content by filename. To let a child edit a file, put it in the parent's working copy before creating that child. |
@@ -201,8 +207,18 @@ Use a separate checkout to run the simulated test suite without downloading Whis
 
 Tests simulate model responses, web searches and microphone input. Windows speech tests render temporary files without playing audio. The Windows CI workflow runs the same commands.
 
+To update Python dependencies, edit `requirements.txt` and regenerate the Windows lock with [uv](https://docs.astral.sh/uv/). Review the lockfile diff and run setup and tests in a clean checkout.
+
+```powershell
+uv pip compile requirements.txt --python-version 3.11 --python-platform x86_64-pc-windows-msvc --only-binary :all: --generate-hashes --no-emit-index-url --no-header --output-file requirements.lock
+```
+
 - [Studio](Studio/) contains the PyQt5 interface, 3D avatars, SDK worker and tests.
 - [Avatar](Avatar/README.md) contains the shared audio components and an optional VS Code client. Studio setup does not modify VS Code extensions.
 - [Studio guide](docs/studio.md) covers local data storage, removing agents and the older split installation.
 
 This independent project uses the Cline SDK. Studio keeps its own sessions and does not attach to existing Cline Desktop or VS Code conversations.
+
+## License
+
+All rights reserved. See [LICENSE](LICENSE). Third-party components and models retain their own licenses.

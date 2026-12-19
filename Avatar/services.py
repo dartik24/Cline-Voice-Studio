@@ -8,7 +8,6 @@ from PyQt5.QtCore import QObject, QProcess, pyqtSignal
 from PyQt5.QtNetwork import QLocalSocket
 
 ROOT = Path(__file__).resolve().parent
-SPEECH_EVENT = r"Local\ModelPlayground-StopSpeech"
 
 
 def session_key(token, session_id, purpose):
@@ -52,14 +51,8 @@ class Speech(QObject):
     def stop(self):
         player, self.player = self.player, None
         if player:
+            # Only this playback owns the read end. A new speaker cannot undo EOF.
             player.closeWriteChannel()
-        # The MCP server and local speech subprocess both listen for this signal.
-        kernel = ctypes.WinDLL("kernel32")
-        kernel.OpenEventW.restype = ctypes.c_void_p
-        handle = kernel.OpenEventW(2, False, SPEECH_EVENT)
-        if handle:
-            kernel.SetEvent(ctypes.c_void_p(handle))
-            kernel.CloseHandle(ctypes.c_void_p(handle))
 
     def cue(self, text):
         self.say(text, local=True)

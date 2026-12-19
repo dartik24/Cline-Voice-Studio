@@ -58,11 +58,10 @@ class VoiceTests(unittest.TestCase):
 
     def test_cold_start_with_open_app_pipe_and_stop_during_reply(self):
         # Use a fresh interpreter so previous tests cannot warm up native imports.
-        # Simulate the player and isolate the event from any running desktop app.
+        # Simulate the player using an independent parent pipe.
         child = """
 import os, time, wave
 import voice_server as voice
-voice.SPEECH_EVENT = f"VoicePipeTest-{os.getpid()}"
 voice.speech_meter.clear = lambda: None
 def silent_player(path, interrupted):
     with wave.open(path, 'rb') as wav:
@@ -99,6 +98,19 @@ print(voice.speak_from_app(), flush=True)
                     proc.kill()
                     proc.wait()
         self.assertFalse(list(Path(self.folder).glob("cline-voice-*")))
+
+    def test_new_speech_cannot_clear_an_earlier_stop(self):
+        def simulate(text, interrupted, local):
+            if text == "first":
+                voice.speech_meter.stop_standalone()
+                self.assertTrue(interrupted())
+                voice.speak_now("next")
+                self.assertTrue(interrupted())
+            else:
+                self.assertFalse(interrupted())
+        with patch.object(voice.speech_meter,"_stop",bytearray(16)), \
+                patch.object(voice.speech_meter,"clear"),patch.object(voice,"play_reply",simulate):
+            voice.speak_now("first")
 
     def test_only_avatar_plays_the_completed_reply(self):
         with patch.object(voice, "speak_now") as output:

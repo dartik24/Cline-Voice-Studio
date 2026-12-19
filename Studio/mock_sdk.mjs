@@ -1,9 +1,38 @@
 // Test-only fetch implementation. Never sends data to Ollama or the internet.
+import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
+import {Readable} from "node:stream";
+import {EventEmitter} from "node:events";
+
+dns.lookup = async host => {
+  if (host==="private.test") return [{address:"10.0.0.1",family:4}];
+  if (host==="mixed.test") return [{address:"8.8.8.8",family:4},{address:"::1",family:6}];
+  if (host==="public.test") return [{address:"8.8.8.8",family:4}];
+  throw Error("Unexpected DNS lookup in test");
+};
+http.get = https.get = (url,options,receive) => {
+  const request = new EventEmitter();
+  options.lookup(url.hostname,{},(err,address,family)=>{
+    if (err) return request.emit("error",err);
+    if (address!=="8.8.8.8" || family!==4 || options.agent!==false)
+      return request.emit("error",Error("Address was not pinned"));
+    receive(response);
+  });
+  const response = Readable.from([Buffer.from("<script>hidden script</script><p>public</p><p>page marker</p>")]);
+  response.statusCode = url.pathname==="/" ? 200 : 302;
+  response.headers = {"content-type":"text/html",location:{
+    "/private":"http://private.test/", "/mixed":"https://mixed.test/",
+    "/loopback":"http://127.0.0.1/", "/loop":"/loop", "/redirect":"/"
+  }[url.pathname]};
+  return request;
+};
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 let searches = 0;
 globalThis.fetch = async (url, options) => {
   const target = new URL(url);
-  if (target.href === "http://127.0.0.1:11434/api/show") {
+  if (target.href === "http://localhost:11500/api/show") {
     const {model} = JSON.parse(options.body);
     if (model==="vision-test") return Response.json({capabilities:["completion","vision","tools"]});
     if (model === "gemma4:12b" || model === "limited" || model === "large")
@@ -22,7 +51,7 @@ globalThis.fetch = async (url, options) => {
       '<a class="result__a" href="https://example.org/tides">Duplicate</a>' +
       '<a class="result__a" href="javascript:alert(1)">Invalid</a>');
   }
-  if (String(url) !== "http://127.0.0.1:11434/api/chat") throw Error("Unexpected request "+url);
+  if (String(url) !== "http://localhost:11500/api/chat") throw Error("Unexpected request "+url);
   const body=JSON.parse(options.body);
   if (body.stream===false && body.format) {
     const exchange = JSON.parse(body.messages.at(-1).content);
@@ -90,6 +119,11 @@ globalThis.fetch = async (url, options) => {
   } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).endsWith("delegate example"))) {
     const reports = JSON.parse(prompt).reports || [];
     message.content="Reports received. "+reports.map(r=>r.report).join(" ");
+  } else if (last.role==="user" && prompt==="paired edits") {
+    message.content="";
+    message.tool_calls=["first.txt","second.txt"].map(path=>({
+      function:{name:"editor",arguments:{path,old_text:"before",new_text:"after"}}
+    }));
   } else if (last.role==="user" && prompt.startsWith("probe document ")) {
     message.content="";
     message.tool_calls=[{function:JSON.parse(prompt.slice(15))}];

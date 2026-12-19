@@ -6,7 +6,8 @@ import {randomUUID} from "node:crypto";
 import {basename,resolve} from "node:path";
 import {workspace, withinWorkspace, review, merge, pendingRevisions, sandboxCommand} from "./sandbox.mjs";
 import {compact, modelConfig, summarizeExchange} from "./context.mjs";
-import {createSessionHost, getClineDefaultSystemPrompt, getCoreBuiltinToolCatalog} from "@cline/sdk";
+import {createDefaultExecutors, createSessionHost, getClineDefaultSystemPrompt, getCoreBuiltinToolCatalog} from "@cline/sdk";
+import {fetchPublicPage} from "./public_web.mjs";
 
 if (!process.env.CLINE_DATA_DIR || !process.env.CLINE_DIR)
   throw Error("Start this worker from Voice Studio.");
@@ -93,6 +94,8 @@ function deleteChildren(s) {
 
 function prepareTool(s,{tool,input}) {
   if (!available(s,tool.name)) return {skip:true,reason:"Tool disabled for this agent."};
+  if (!withinWorkspace(s.config.cwd,tool.name,input))
+    return {skip:true,reason:"Unsupported arguments, unsafe path or non-public URL."};
   if (tool.name==="delete_children") {
     const ids = input?.agent_numbers;
     if (!Array.isArray(ids) || !ids.length || new Set(ids).size!==ids.length ||
@@ -112,11 +115,46 @@ function prepareTool(s,{tool,input}) {
   return {input:{files}};
 }
 
+// Cline can approve a batch before running its first tool. Recheck the actual
+// arguments at dispatch, including each individual file or URL in a batch.
+function guardedExecutors(s) {
+  const sdk = createDefaultExecutors();
+  const root = s.config.cwd;
+  function check(ctx,name,input,cwd=root) {
+    ctx.signal?.throwIfAborted();
+    if (!s.running || s.cancel || !s.approved.has(ctx.toolCallId) || !available(s,name)
+        || cwd !== root || !withinWorkspace(root,name,input))
+      throw Error("Tool no longer approved or outside this sandbox.");
+  }
+  return {
+    readFile(file,ctx) {
+      check(ctx,"read_files",{files:[file]});
+      return sdk.readFile(file,ctx);
+    },
+    search(query,cwd,ctx) {
+      check(ctx,"search_codebase",{queries:[query]},cwd);
+      return sdk.search(query,root,ctx);
+    },
+    editor(input,cwd,ctx) {
+      check(ctx,"editor",input,cwd);
+      return sdk.editor(input,root,ctx);
+    },
+    applyPatch(input,cwd,ctx) {
+      check(ctx,"apply_patch",input,cwd);
+      return sdk.applyPatch(input,root,ctx);
+    },
+    webFetch(url,prompt,ctx) {
+      check(ctx,"fetch_web_content",{requests:[{url,prompt}]});
+      return fetchPublicPage(url,prompt,ctx.signal);
+    }
+  };
+}
+
 function requestToolApproval(req) {
   const s = sessions.get(req.sessionId);
   if (!s?.running || s.cancel || !available(s,req.toolName)) return deny("Unavailable tool or turn.");
   if (!withinWorkspace(s.config.cwd, req.toolName, req.input))
-    return deny("Use relative paths inside this chat's sandbox.");
+    return deny("Unsupported arguments, unsafe path or non-public URL.");
   return new Promise(resolve => {
     const token = randomUUID();
     s.requests.set(token, {resolve, req});
@@ -246,6 +284,7 @@ async function start(s, msg) {
   const info = await host.startSession({
     initialCompactionState:msg.resume ? await host.readSessionCompactionState(s.id) : undefined,
     config, interactive:true, source:"voice-studio", initialMessages:previous,
+    capabilities:{toolExecutors:guardedExecutors(s)},
     toolPolicies:policy, plugins:{"*":{enabled:false}}, localRuntime:{
       hooks:{
         beforeModel:({request}) => ({
@@ -498,6 +537,7 @@ const lines = createInterface({input:process.stdin,crlfDelay:Infinity});
 lines.on("line", line => {
   let msg;
   try { msg=JSON.parse(line); } catch { return; }
+  if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof msg.op !== "string") return;
   handle(msg).catch(e=>emit({id:msg.id,turn:msg.turn,type:["run","compact"].includes(msg.op)?"error":msg.op==="delete"?"delete_error":"notice",text:e.message}));
 });
 lines.on("close", async () => {

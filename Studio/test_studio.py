@@ -43,6 +43,7 @@ class Desktop(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.enterContext(patch.dict(os.environ,OLLAMA_HOST="localhost:11500"))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
@@ -932,6 +933,40 @@ class Desktop(unittest.TestCase):
         w.speech.stop.assert_called_once()
         self.assertEqual(w.runtime.messages[-1]["prompt"], "spoken follow-up")
         w.speech.say.assert_called_with("Next report.")
+
+    def test_shell_auto_approval_confirmation(self):
+        tool = "run_commands"
+        session = self.win.active
+        for mode,chat,default,change in [
+                ("inherit",None,False,"global"), ("off",None,False,"global"),
+                ("ask",False,False,"agent"), ("ask",None,False,"chat"),
+                ("auto",False,False,"unmask"), ("ask",None,True,"inherit")]:
+            with self.subTest(change=change,mode=mode):
+                session.auto_approve = {} if chat is None else {tool:chat}
+                dialog = studio.AgentTools(self.win,session,{tool:{"description":tool}},
+                                           {tool:mode},{tool} if default else set())
+                row = dialog.rows[tool]
+                if change == "global":
+                    row.global_auto.click()
+                elif change in ("agent","inherit"):
+                    row.agent.setCurrentIndex(2 if change=="agent" else 0)
+                else:
+                    row.chat.setCurrentIndex(2 if change=="chat" else 0)
+                with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No) as ask:
+                    dialog.accept()
+                    ask.assert_called_once()
+                    self.assertEqual(ask.call_args.args[-1],studio.QMessageBox.No)
+                    self.assertFalse(dialog.result())
+                    ask.return_value = studio.QMessageBox.Yes
+                    dialog.accept()
+                    self.assertTrue(dialog.result())
+        session.auto_approve = {}
+        for index in (2,1):
+            dialog = studio.AgentTools(self.win,session,{tool:{"description":tool}},{tool:"auto"},set())
+            dialog.rows[tool].agent.setCurrentIndex(index)
+            with patch.object(studio.QMessageBox,"question") as ask:
+                dialog.accept()
+                ask.assert_not_called()
 
     def test_command_access_is_independent_per_agent_and_persists(self):
         w = self.win

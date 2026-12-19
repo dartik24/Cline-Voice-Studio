@@ -1,5 +1,7 @@
 """Process boundary and local transcript storage for Voice Studio."""
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 from queue import Queue
@@ -11,6 +13,7 @@ import time
 import uuid
 
 from PyQt5.QtCore import QObject, pyqtSignal
+from startup import ollama_url
 
 APP = Path(__file__).resolve().parent
 DATA = Path(os.environ["LOCALAPPDATA"]) / "ClineVoiceStudio"
@@ -27,7 +30,8 @@ class Runtime(QObject):
 
     def start(self):
         if self.worker is None or self.worker.poll() is not None:
-            env = dict(os.environ, STUDIO_PYTHON=sys.executable, CLINE_DIR=str(self.folder/"sdk"),
+            env = dict(os.environ, STUDIO_PYTHON=sys.executable, STUDIO_OLLAMA_URL=ollama_url(),
+                       CLINE_DIR=str(self.folder/"sdk"),
                        CLINE_DATA_DIR=str(self.folder/"sdk/data"))
             self.worker = subprocess.Popen(
                 [shutil.which("node") or "node", str(APP/"worker.mjs")], cwd=APP, env=env,
@@ -52,16 +56,33 @@ class Runtime(QObject):
             pass
 
     def read_loop(self, worker, requests):
-        with worker.stdout:
-            for line in worker.stdout:
-                if line.startswith(b"STUDIO ") and self.worker is worker:
-                    try:
-                        self.event.emit(json.loads(line[7:]))
-                    except ValueError:
+        # One log per Studio instance. Never copy protocol traffic (chat, prompts,
+        # files) into diagnostics. A locked log must not interrupt the reader.
+        log = logging.Logger("worker")
+        handler = RotatingFileHandler(self.folder/"worker.log",maxBytes=1024*1024,
+                                      backupCount=2,encoding="utf-8",delay=True)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+        log.addHandler(handler)
+        try:
+            with worker.stdout:
+                for line in worker.stdout:
+                    if not line.startswith(b"STUDIO "):
+                        log.warning("%s",line.decode("utf-8","replace").rstrip()[:16384])
                         continue
-        requests.put(None)
-        if self.worker is worker:
-            self.event.emit({"type": "offline"})
+                    try:
+                        event = json.loads(line[7:])
+                    except (ValueError,RecursionError):
+                        log.warning("Malformed worker event omitted")
+                        continue
+                    if isinstance(event,dict) and self.worker is worker:
+                        self.event.emit(event)
+        finally:
+            if self.worker is worker:
+                log.warning("Worker output closed unexpectedly")
+            handler.close()
+            requests.put(None)
+            if self.worker is worker:
+                self.event.emit({"type":"offline","log":str(self.folder/"worker.log")})
 
     def shutdown(self, children=()):
         # Also retire sessions left behind by an earlier interrupted shutdown.

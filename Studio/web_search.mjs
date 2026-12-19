@@ -10,8 +10,8 @@ function decode(text) {
   });
 }
 
-function plain(text, limit) {
-  return decode(text.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim().slice(0, limit);
+export function plain(text, limit, separator="") {
+  return decode(text.replace(/<[^<>]*>/g, separator)).replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
 function destination(href) {

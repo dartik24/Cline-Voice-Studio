@@ -397,6 +397,7 @@ class Avatar(QWidget):
     def stop_voice(self):
         self.speaking_now = False
         self.voice.stop()
+        speech_meter.stop_standalone()
 
     def speaking(self):
         self.speaking_now = True

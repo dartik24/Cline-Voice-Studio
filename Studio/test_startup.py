@@ -1,5 +1,10 @@
 """Startup checks for the native desktop launcher, without starting any services."""
+import io
+import os
+from pathlib import Path
+from queue import Queue
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,6 +13,7 @@ from PyQt5.QtNetwork import QNetworkReply
 from PyQt5.QtWidgets import QApplication
 
 import startup
+from engine import Runtime
 from startup import start_server
 
 
@@ -17,6 +23,7 @@ class Startup(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, OLLAMA_HOST=""))
         self.service = startup.Ollama()
         self.done = Mock()
         self.service.finished.connect(self.done)
@@ -61,6 +68,37 @@ class Startup(unittest.TestCase):
                 updated = identity.shell_icon(data)
                 self.assertNotEqual(updated, icon)
                 self.assertEqual(updated.read_bytes(), replacement.read_bytes())
+
+    def test_worker_diagnostics_keep_traces_out_of_chat(self):
+        with TemporaryDirectory() as tmp:
+            runtime = Runtime(Path(tmp), None)
+            events = []
+            runtime.event.connect(events.append)
+            worker = runtime.worker = Mock(stdout=io.BytesIO(
+                b'STUDIO {"type":"final","text":"private chat"}\nTypeError: failure\n    at worker.mjs:42\n'
+                b'STUDIO malformed\nSTUDIO null\n'))
+            runtime.read_loop(worker,Queue())
+            log = (Path(tmp)/"worker.log").read_text(encoding="utf-8")
+            self.assertIn("TypeError: failure",log)
+            self.assertIn("worker.mjs:42",log)
+            self.assertNotIn("private chat",log)
+            self.assertEqual([event["type"] for event in events],["final","offline"])
+
+    def test_host_override(self):
+        for raw,url,local in [("localhost:12000","http://localhost:12000",True),
+                              ("0.0.0.0:1234","http://127.0.0.1:1234",True),
+                              ("[::1]:12001","http://[::1]:12001",True),
+                              ("https://example.test/proxy/","https://example.test/proxy",False)]:
+            with self.subTest(host=raw),patch.dict(os.environ,OLLAMA_HOST=raw):
+                service = startup.Ollama()
+                with patch.object(service.network,"get") as get:
+                    service.check()
+                    self.assertEqual(get.call_args.args[0].url().toString(),url+"/api/tags")
+                self.spawn.reset_mock()
+                reply = Mock()
+                reply.error.return_value = QNetworkReply.ConnectionRefusedError
+                service.received(reply)
+                self.assertEqual(self.spawn.called,local)
 
     def test_reuse(self):
         self.reply()

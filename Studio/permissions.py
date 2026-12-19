@@ -151,11 +151,27 @@ class AgentTools(QDialog):
 
     def accept(self):
         settings,overrides,defaults = self.choices()
-        if tool_enabled("run_commands",settings) and not tool_enabled("run_commands",self.settings):
-            auto = auto_approved("run_commands",settings,overrides,defaults)
-            detail = "Commands will be auto-approved." if auto else "Each command requires approval."
-            if QMessageBox.question(self,"Enable global commands?",
-                    f"{self.session.name} can run a Windows shell outside its sandbox. {detail}",
+        shell = "run_commands"
+        enabling = tool_enabled(shell,settings) and not tool_enabled(shell,self.settings)
+        # Check each scope independently. A chat override can hide a lasting change.
+        scopes = []
+        if shell in defaults and shell not in self.defaults:
+            scopes.append("all enabled agents using the global default")
+        if ((settings.get(shell) == "auto" and self.settings.get(shell) != "auto") or
+                (auto_approved(shell,settings,{},defaults) and
+                 not auto_approved(shell,self.settings,{},self.defaults))):
+            scopes.append("this agent's chats using its default")
+        if ((overrides.get(shell) is True and self.session.auto_approve.get(shell) is not True) or
+                (auto_approved(shell,settings,overrides,defaults) and
+                 not auto_approved(shell,self.settings,self.session.auto_approve,self.defaults))):
+            scopes.append("this chat")
+        if enabling or scopes:
+            detail = ("Auto-approval applies to " + ", ".join(scopes) +
+                      ". Pending commands in this chat may run immediately." if scopes else
+                      "Each command requires approval.")
+            title = "Auto-approve global commands?" if scopes else "Enable global commands?"
+            if QMessageBox.question(self,title,
+                    f"Global commands can run outside the sandbox with your Windows permissions. {detail}",
                     QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
                 return
         super().accept()
