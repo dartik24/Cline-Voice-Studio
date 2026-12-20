@@ -718,6 +718,11 @@ class Studio(QWidget):
         children = self.open_children(parent)
         idle = {c.agent:c for c in children if not (c.busy or c.queued or c.stopping)}
         numbers = request.get("agent_numbers")
+        # Some models number the first batch's tasks 1..N. Only interpret
+        # these as positions when there is no child history to redirect.
+        if (numbers == list(range(1,len(tasks)+1)) and all(type(n) is int for n in numbers)
+                and not self.children_of(parent)):
+            numbers = None
         if numbers is None:
             available = iter(idle.values())
             targets = [next(available,None) for _ in tasks]
@@ -727,7 +732,9 @@ class Studio(QWidget):
             targets = []
             for n in numbers:
                 if type(n) is not int or (n!=0 and n not in idle):
-                    raise ValueError("Choose distinct idle children of this chat. Use zero for a new child.")
+                    raise ValueError(f"Agent {n} is not an available child for this assignment. "
+                                     "Omit agent_numbers for automatic assignment or use distinct idle children of this chat. "
+                                     "Use zero for a new child.")
                 targets.append(idle.pop(n) if n else None)
         if len(children)+targets.count(None)>3:
             raise ValueError("Three children can be open at once. Reuse an existing child or end its task first.")
@@ -1570,15 +1577,16 @@ class Studio(QWidget):
     def delegate(self,parent,msg):
         if parent.stopping:
             return
+        allowed = (not parent.parent_id and parent.mode=="act" and not parent.batch
+                   and tool_enabled("delegate_tasks",self.tool_settings(parent)))
         try:
-            if (parent.parent_id or parent.mode!="act" or parent.batch
-                    or not tool_enabled("delegate_tasks",self.tool_settings(parent))):
+            if not allowed:
                 raise ValueError("Delegation unavailable. Continue independently.")
             plan = self.delegation_plan(parent,msg)
         except ValueError as exc:
             reason = str(exc)
             self.add(parent,"Studio",reason)
-            self.dispatch(parent,"reports",token=msg["token"],reports=[{"error":reason}])
+            self.dispatch(parent,"reports",token=msg["token"],error=reason,retryable=allowed)
             return
         queue = deque()
         parent.batch = dict(token=msg["token"],queue=queue,reports=[],current=None)
@@ -1952,6 +1960,8 @@ class Studio(QWidget):
             pending = s.pending_actions.pop(msg.get("token"),None)
             if pending:
                 index,tool,approval = pending
+                if tool=="editor" and msg.get("failed") and msg.get("reason"):
+                    s.action_details[index] = (str(msg["reason"])[:500]+"\n\n"+s.action_details.get(index,""))[:8000]
                 title = (TOOLS.get(tool,tool)+" failed" if msg.get("failed")
                          else COMPLETED.get(tool,EXTRA.get(tool,tool)))
                 s.messages[index][1] = f"{title}   /   {approval}"

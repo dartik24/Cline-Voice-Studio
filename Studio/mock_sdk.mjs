@@ -134,6 +134,9 @@ globalThis.fetch = async (url, options) => {
       .join("\n")+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
   }
   const teamTasks = {
+    "numbered trio":{tasks:["first","second","third"],agent_numbers:[1,2,3]},
+    "correct target":{tasks:["inspect data"],agent_numbers:[99]},
+    "repeat bad target":{tasks:["inspect data"],agent_numbers:[99]},
     "start trio":{tasks:["inspect data","write test continuity.txt","check logic"]},
     "reuse trio":{tasks:["prior context data","prior context writer","prior context logic"]},
   };
@@ -171,6 +174,14 @@ globalThis.fetch = async (url, options) => {
   } else if (last.role==="user" && Object.hasOwn(teamTasks,prompt)) {
     message.content="";
     message.tool_calls=[{function:{name:"delegate_tasks",arguments:teamTasks[prompt]}}];
+  } else if (last.role==="tool" && /(?:correct target|repeat bad target)$/.test(history.findLast(m=>m.role==="user")?.content)) {
+    const correct = history.findLast(m=>m.role==="user").content.endsWith("correct target");
+    const offered = body.tools?.some(t=>t.function.name==="delegate_tasks");
+    if (offered && JSON.parse(prompt).error && history.filter(m=>m.role==="tool").length<3) {
+      message.content="";
+      const args = correct ? {tasks:["inspect data"]} : teamTasks["repeat bad target"];
+      message.tool_calls=[{function:{name:"delegate_tasks",arguments:args}}];
+    } else message.content="Delegation available "+Boolean(offered)+". "+prompt.slice(0,400);
   } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).endsWith("start trio"))) {
     message.content="Team reports "+prompt.slice(0,1200);
   } else if (prompt==="window probe") {

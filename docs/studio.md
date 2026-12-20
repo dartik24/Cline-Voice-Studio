@@ -81,6 +81,10 @@ Shared attachments use part of each child's context window on every request. **C
 
 Studio gives the parent a current list of its open children and their latest assignments. By default, **Delegate tasks** reuses idle children in roster order and creates new ones for any remaining work. The parent can also request a fresh child if there is room. To free a slot, review and merge the child's work first, then end its task.
 
+For automatic assignment the model should send only `tasks`. If a parent has no child chats and the model numbers the tasks consecutively from one, Studio treats those numbers as task positions and creates new children. Once child chats exist, positive numbers in `agent_numbers` must identify distinct idle children of this chat. Zero requests a new child.
+
+If Studio rejects an assignment before any child starts, the model can correct it once in the same turn. **Ask first** shows the corrected plan for a separate approval. Once a batch starts, the parent must wait until the next turn to assign more work.
+
 ### Removing child agents
 
 To remove children, select the parent in **Act** with **Delegate tasks** enabled. After the group finishes, say or type “Delete child Agent 04” or “Delete all your child agents.” When the model calls the deletion tool, Studio lists the targeted children and their assignments. Check the numbers before choosing **Delete permanently**. Deletion always requires your approval, including when delegation is auto-approved. **Reject** keeps the children and their work.
@@ -118,6 +122,8 @@ Repeated reviews reuse file hashes in memory while file identity, size and times
 Select the agent and open **Tools and approvals**. The two command rows have independent access and approval rules. New agents start with **Sandbox commands** enabled and **Global commands** disabled. You can enable both or neither.
 
 **Sandbox commands** can list directories, inspect paths, create folders and install supported local wheels in the working copy. File creation and editing use **Edit files**. Shells, scripts, builds and system package managers require **Global commands**. Web lookup tools have separate approval settings. Approved web requests can send data online.
+
+**Edit files** accepts up to 6,000 characters each in `old_text` and `new_text` per call. Studio asks the model to split larger changes into sequential edits of about 4,000 characters. Oversized calls are returned to the model before approval. Each valid edit follows your usual approval settings. For files up to 2 MiB, Studio gives the model the next append line after a successful edit. Expand a failed edit to see the valid line range or why the replacement text didn't match. Studio leaves invalid insertions and unmatched replacements unapplied.
 
 For a local Python dependency, place a compatible pure Python wheel in the project before the first turn or in **Open sandbox** afterward. Ask the agent to install that wheel using the sandbox command. Studio copies supported `-none-any.whl` package files into `vendor` in the working copy. It creates no virtual environment, changes no global packages, runs no package code and downloads no dependencies. The project needs to support imports from `vendor`. Native extensions, install scripts and overwriting existing files are unsupported. Review package files before merging or running them.
 

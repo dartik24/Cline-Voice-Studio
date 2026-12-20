@@ -305,6 +305,56 @@ class Desktop(unittest.TestCase):
                 self.assertFalse(w.sandbox_path(s).exists())
                 self.assertNotIn(s.id,w.items)
 
+    def test_numbered_first_batch_creates_children_without_targeting_existing_agents(self):
+        w = self.win
+        parent,peer = w.sessions
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(parent,{"delegate_tasks":"ask"})
+            w.run(parent,"numbered trio")
+            self.wait(lambda:parent.requests or not parent.busy)
+            self.assertEqual(w.preview.toPlainText().count("New child"),3,w.preview.toPlainText())
+            self.assertFalse(w.children_of(parent))
+            w.answer(True)
+            self.wait(lambda:not parent.busy)
+            self.assertEqual([c.title for c in w.children_of(parent)],["first","second","third"])
+            self.assertEqual(peer.turn,0)
+            self.assertEqual(sum("Collected child reports" in text for _,text in parent.messages),1)
+
+    def test_invalid_child_target_allows_corrected_batch_with_new_approval(self):
+        w = self.win
+        parent = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(parent,{"delegate_tasks":"ask"})
+            w.run(parent,"correct target")
+            self.wait(lambda:parent.requests or not parent.busy)
+            w.answer(True)
+            self.wait(lambda:parent.requests or not parent.busy)
+            self.assertTrue(any("Delegate tasks failed" in text for _,text in parent.messages),parent.messages)
+            self.assertFalse(any("Collected child reports" in text for _,text in parent.messages))
+            self.assertFalse(w.children_of(parent))
+            self.assertIn("New child",w.preview.toPlainText())
+            w.answer(True)
+            self.wait(lambda:not parent.busy)
+            self.assertEqual([c.title for c in w.children_of(parent)],["inspect data"])
+            self.assertIn("Delegation available false",parent.messages[-1][1])
+
+    def test_repeated_invalid_child_target_stops_after_one_correction(self):
+        w = self.win
+        parent = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(parent,{"delegate_tasks":"auto"})
+            w.run(parent,"repeat bad target")
+            self.wait(lambda:not parent.busy)
+            self.assertEqual(sum("Delegate tasks failed" in text for _,text in parent.messages),2,parent.messages)
+            self.assertIn("Delegation available false",parent.messages[-1][1])
+            self.assertFalse(w.children_of(parent))
+
     def test_parent_reuses_full_team_with_context_files_and_new_reports(self):
         w = self.win
         parent = w.active
@@ -359,11 +409,11 @@ class Desktop(unittest.TestCase):
         self.reply(other,"final",text="another reply")
         self.reply(parent,"final",text="done")
         other.sandboxed = False
-        for invalid in ([unrelated.agent],[other.agent],[child.agent,child.agent],[99]):
+        for invalid in ([unrelated.agent],[other.agent],[child.agent,child.agent],[99],[1,2,3]):
             w.run(parent,"target")
             self.reply(parent,"delegate",tasks=["test"]*len(invalid),agent_numbers=invalid,token="invalid")
             self.assertIsNone(parent.batch)
-            self.assertIn("error",w.runtime.messages[-1]["reports"][0])
+            self.assertIn("error",w.runtime.messages[-1])
             self.assertFalse(any(c.busy or c.queued for c in w.children_of(parent)))
             self.reply(parent,"final",text="refused")
         w.run(parent,"new and continuing")
@@ -2025,7 +2075,7 @@ class Desktop(unittest.TestCase):
             self.reply(s,"approval",token=token,tool="editor",
                        input={"path":token+".py","old_text":"old","new_text":"<new> & improved"})
             w.answer(True)
-        self.reply(s,"activity",token="two",tool="editor",failed=True)
+        self.reply(s,"activity",token="two",tool="editor",failed=True,reason="Line 51 is outside 1-38.")
         self.reply(s,"activity",token="one",tool="editor",failed=False)
         self.reply(s,"final",text="Finished.")
         self.assertIn("Edited file",w.log.toPlainText())
@@ -2036,6 +2086,9 @@ class Desktop(unittest.TestCase):
         self.assertIn("one.py",w.log.toPlainText())
         self.assertNotIn("two.py",w.log.toPlainText())
         self.assertIn("<new> & improved",w.log.toPlainText())
+        self.assertNotIn("Line 51",w.log.toPlainText())
+        w.log.anchorClicked.emit(QUrl(f"action:{s.id}:2"))
+        self.assertIn("Line 51 is outside 1-38.",w.log.toPlainText())
         w.log.anchorClicked.emit(link)
         self.assertNotIn("one.py",w.log.toPlainText())
         w.new()

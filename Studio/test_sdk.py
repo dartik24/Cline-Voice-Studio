@@ -203,6 +203,50 @@ class SDK(unittest.TestCase):
                 else:
                     self.assertIn("redirect" if path=="loop" else "public",reply.lower())
 
+    def test_large_edit_requests_smaller_calls_before_approval(self):
+        a = uuid.uuid4().hex
+        for turn,key in enumerate(("new_text","old_text"),1):
+            args = dict(path="index.html",new_text="small")
+            args[key] = "a"*6001
+            self.send(a,turn=turn,prompt="probe document "+json.dumps(dict(name="editor",arguments=args)))
+            if turn==1:
+                copy = Path(self.take("ready",a)["sandbox"])
+            feedback = self.take("final",a)["text"]
+            self.assertIn(key,feedback)
+            self.assertIn("6000",feedback)
+            self.assertIn("split",feedback.lower())
+            self.assertFalse((copy/"index.html").exists())
+
+    def test_editor_reports_exact_append_line_and_rejects_guessed_lines(self):
+        a = uuid.uuid4().hex
+        initial = "x"*5928+"\r\n"*36
+        for turn,(args,failed) in enumerate([
+                (dict(new_text=initial),False),
+                (dict(insert_line=51,new_text="wrong"),True),
+                (dict(old_text="stale",new_text="wrong"),True),
+                (dict(insert_line=38,new_text="next part"),False)],1):
+            args["path"] = "index.html"
+            self.send(a,turn=turn,prompt="probe document "+json.dumps(dict(name="editor",arguments=args)))
+            if turn==1:
+                copy = Path(self.take("ready",a)["sandbox"])
+            req = self.take("approval",a)
+            self.send(a,"answer",turn=turn,token=req["token"],approve=True)
+            activity = self.take("activity",a)
+            self.assertEqual(activity["failed"],failed,activity)
+            feedback = self.take("final",a)["text"]
+            if turn==2:
+                self.assertIn("51",activity["reason"])
+                self.assertIn("38",activity["reason"])
+            elif turn==3:
+                self.assertIn("old_text",activity["reason"])
+                self.assertNotIn(str(copy),activity["reason"])
+                self.assertIn("read_files",feedback)
+                self.assertIn("insert_line=38",feedback)
+            else:
+                self.assertIn("insert_line="+("38" if turn==1 else "39"),feedback)
+            expected = initial+("\r\nnext part" if turn==4 else "")
+            self.assertEqual((copy/"index.html").read_bytes(),expected.encode())
+
     def test_recheck_editor_before_batch_execution(self):
         a = uuid.uuid4().hex
         self.send(a,prompt="paired edits")
