@@ -43,6 +43,7 @@ QFrame#welcome {background:#111b2c; border:1px solid #22344d; border-radius:12px
 QLabel#welcomeTitle {font-size:19pt; color:#edf6ff; font-weight:600;}
 QLabel#subtitle {font-size:11pt; color:#9db4d1;}
 QDialog {background:#101a2b;}
+QWidget#skillEditor {background:transparent;}
 QDialog QLineEdit, QDialog QSpinBox {background:#111b2c; padding:8px; border:1px solid #304466; border-radius:7px;}
 QDialog QCheckBox::indicator {width:17px; height:17px;}
 QDialog QComboBox {padding:5px 10px;}

@@ -105,6 +105,10 @@ class Startup(unittest.TestCase):
         self.spawn.assert_not_called()
         self.done.assert_called_once_with(["local"], "")
 
+    def test_model_download_sizes_are_retained_for_auto_context(self):
+        self.reply(data=b'{"models":[{"name":"quantized","size":7291000000},{"name":"unknown"}]}')
+        self.assertEqual(self.service.sizes,{"quantized":7291000000})
+
     def test_cold_start_only_once(self):
         self.reply(QNetworkReply.ConnectionRefusedError)
         self.reply(QNetworkReply.ConnectionRefusedError)
@@ -138,6 +142,46 @@ class Startup(unittest.TestCase):
             self.assertEqual(args[0], [r"C:\Tools\ollama.exe", "serve"])
             self.assertTrue(options["creationflags"] & subprocess.CREATE_NO_WINDOW)
             self.assertEqual(options["env"]["OLLAMA_HOST"], "127.0.0.1:11434")
+
+    def test_engine_uses_only_valid_local_launch_options(self):
+        with TemporaryDirectory() as tmp, patch.object(startup.shutil,"which",return_value=r"C:\Tools\ollama.exe"), \
+                patch.object(startup.subprocess,"Popen") as popen:
+            path = Path(tmp)/"engine.json"
+            path.write_text('{"OLLAMA_KV_CACHE_TYPE":"q8_0","OLLAMA_NUM_PARALLEL":"2",'
+                            '"OLLAMA_HOST":"0.0.0.0","PATH":"bad","OLLAMA_KEEP_ALIVE":"invalid"}')
+            start_server(startup.load_engine(path))
+            env = popen.call_args.kwargs["env"]
+            self.assertEqual(env["OLLAMA_FLASH_ATTENTION"],"1")
+            self.assertEqual(env["OLLAMA_KV_CACHE_TYPE"],"q8_0")
+            self.assertEqual(env["OLLAMA_NUM_PARALLEL"],"2")
+            self.assertEqual(env["OLLAMA_HOST"],"127.0.0.1:11434")
+            self.assertEqual(env["PATH"],os.environ["PATH"])
+            self.assertEqual(env.get("OLLAMA_KEEP_ALIVE"),os.environ.get("OLLAMA_KEEP_ALIVE"))
+            path.write_text("[]")
+            self.assertEqual(startup.load_engine(path),{})
+
+    def test_restart_only_terminates_our_own_live_process(self):
+        with patch.object(self.service,"check") as check:
+            self.service.reconnect()
+            check.assert_called_once()
+            self.spawn.assert_not_called()
+            old = self.service.server = Mock()
+            old.poll.side_effect = [None,0]
+            self.service.reconnect()
+            old.terminate.assert_called_once()
+            self.assertIsNone(self.service.server)
+            self.assertEqual(check.call_count,2)
+
+    def test_reconnect_uses_saved_settings_only_on_connection_refusal(self):
+        with TemporaryDirectory() as tmp:
+            path = self.service.settings_path = Path(tmp)/"engine.json"
+            path.write_text('{"OLLAMA_KV_CACHE_TYPE":"q4_0"}')
+            self.reply(data=b'{"models":[{"name":"a","details":{"quantization_level":"Q5_K_M"}}]}')
+            self.assertEqual(self.service.quantizations,{"a":"Q5_K_M"})
+            self.spawn.assert_not_called()
+            self.reply(QNetworkReply.ConnectionRefusedError)
+            self.spawn.assert_called_once_with({"OLLAMA_KV_CACHE_TYPE":"q4_0","OLLAMA_FLASH_ATTENTION":"1"})
+            self.assertEqual(self.service.launched_with,self.spawn.call_args.args[0])
 
     def test_restore_only_the_lock_owner(self):
         with patch.object(startup, "user32") as windows:

@@ -8,6 +8,7 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {z} from "zod";
 import ignore from "ignore";
+import {extra} from "./tool_schema.mjs";
 import {publicUrl} from "./public_web.mjs";
 
 const skipped = /^(?:\.git|\.hg|\.svn|\.venv.*|venv|node_modules|__pycache__|\.env(?:\..*)?|\.npmrc|\.pypirc|.*\.(?:pem|key|pfx|p12))$/i;
@@ -76,7 +77,8 @@ async function scan(source,target,state,prefix="",rules=[],excludedParent=false)
   const {signal,files,child,tracked} = state;
   const entries = await readdir(source,{withFileTypes:true});
   const config = entries.find(e=>e.name===".gitignore" && e.isFile());
-  if (config) {
+  // Checkpoints need a consistent file set even when the agent edits .gitignore.
+  if (config && !state.checkpoint) {
     const path = join(source,config.name);
     const info = await lstat(path);
     if (!info.isFile() || info.nlink>1 || info.size>1024*1024)
@@ -232,6 +234,53 @@ export async function merge(msg) {
   const selected = files.filter(f => f.kind !== "Conflict" && wanted.has(f.path));
   if (token !== msg.token || !selected.length || selected.length !== wanted.size)
     throw Error("Files changed or conflicted. Review the sandbox again.");
+  await applyFiles(copy,source,selected,base,()=>saveBase(msg.id,source,base));
+  return {count:selected.length, remaining:files.length-selected.length,
+          revisions:Object.fromEntries(selected.map(f => [f.path,f.after]))};
+}
+
+// Reuse merge's staged undo inside this working copy without touching the original.
+export async function restorePoint(s,restore,signal) {
+  const cwd = s.config.cwd;
+  if (s.savingPoint || !validPath(root,cwd) || relative(root,cwd)!==s.id)
+    throw Error("Sandbox busy or unavailable.");
+  s.savingPoint = true;
+  try {
+    await ensureDirectory(records);
+    const dir = join(records,s.id);
+    await ensureDirectory(dir);
+    const files = new Map();
+    if (!restore) {
+      const tmp = await mkdtemp(join(dir,"point-"));
+      try {
+        await scan(cwd,tmp,{files,checkpoint:true,child:true,signal,bytes:0,mb:128,limit:128*1024*1024});
+        signal.throwIfAborted();
+      } catch (e) {
+        await rm(tmp,{recursive:true,force:true});
+        throw e;
+      }
+      const previous = s.point;
+      s.point = {tmp,files};
+      if (previous && validPath(dir,previous.tmp)) await rm(previous.tmp,{recursive:true,force:true});
+      return {checkpoint:files.size};
+    }
+    if (!s.point || !validPath(dir,s.point.tmp)) throw Error("Create a checkpoint in this session first.");
+    const tracked = new Set(s.point.files.keys());
+    for (const key of s.point.files.keys())
+      for (let p=dirname(key);p!==".";p=dirname(p)) tracked.add(p);
+    await scan(cwd,null,{signal,files,tracked,checkpoint:true});
+    const selected = [];
+    for (const key of new Set([...files.keys(),...s.point.files.keys()])) {
+      const before = files.get(key) ?? null, after = s.point.files.get(key) ?? null;
+      if (before!==after) selected.push({path:key,before,after});
+    }
+    signal.throwIfAborted();
+    await applyFiles(s.point.tmp,cwd,selected,new Map(),()=>signal.throwIfAborted());
+    return {restored:selected.length};
+  } finally { s.savingPoint=false; }
+}
+
+async function applyFiles(copy,source,selected,base,commit) {
   const undo = [];
   try {
     for (const {path:key,before,after} of selected) {
@@ -257,7 +306,7 @@ export async function merge(msg) {
         base.set(key,after);
       } else base.delete(key);
     }
-    await saveBase(msg.id,source,base);
+    await commit();
   } catch (err) {
     const recovery = [];
     for (const row of undo.reverse()) {
@@ -274,11 +323,9 @@ export async function merge(msg) {
     throw err;
   }
   for (const {stage} of undo) await rm(stage,{recursive:true,force:true});
-  return {count:selected.length, remaining:files.length-selected.length,
-          revisions:Object.fromEntries(selected.map(f => [f.path,f.after]))};
 }
 
-function validPath(root, raw) {
+export function validPath(root, raw) {
   if (typeof raw !== "string" || !raw.trim()) return false;
   const path = resolve(root, raw);
   if (!inside(root, path) || relative(root, path).includes(":")) return false;
@@ -303,11 +350,12 @@ const file = z.union([text,...["path","file_path","filePath"].map(key=>
   z.strictObject({[key]:text,start_line:line,end_line:line}))]);
 const files = z.union([file,z.array(file).min(1)]);
 const schemas = {
+  load_skill:z.strictObject({name:z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)}),
   read_files:z.union([files,z.strictObject({files})]),
   search_codebase:z.strictObject({queries:z.array(text).min(1)}),
   editor:z.strictObject({path:text,new_text:z.string(),old_text:z.string().nullish(),insert_line:z.int().nullish()}),
   apply_patch:z.union([text,z.strictObject({input:text})]),
-  run_commands:z.strictObject({commands:z.array(text).min(1)}),
+  run_commands:z.strictObject({commands:z.array(text.regex(/\S/)).min(1)}),
   sandbox_command:z.strictObject({operation:z.enum(["list","stat","mkdir","install_wheel"]),path:text}),
   read_pdf:z.strictObject({...document,start_page:position,end_page:position}),
   read_document:z.strictObject({...document,start:position,end:position}),
@@ -321,6 +369,15 @@ const schemas = {
 };
 
 export function withinWorkspace(root, tool, input) {
+  if (extra.has(tool)) {
+    if (!extra.get(tool).schema.safeParse(input).success || !validPath(root,".")) return false;
+    if (tool==="compare_screenshots" && Boolean(input.path)!==Boolean(input.other)) return false;
+    if (input.output && !/\.png$/i.test(input.output)) return false;
+    const paths = [input.path,input.other,input.output,...(input.files || [])].filter(Boolean);
+    return paths.every(p=>!isAbsolute(p) && !/[:\x00-\x1f]/.test(p) &&
+      (p==="." || p.split(/[\\/]/).every(part=>part && !/[. ]$/.test(part) && !skipped.test(part) &&
+        !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) && validPath(root,p));
+  }
   if (!Object.hasOwn(schemas,tool) || !schemas[tool].safeParse(input).success) return false;
   if (tool === "web_search") return true;
   if (tool === "fetch_web_content") return input.requests.every(item=>publicUrl(item.url));

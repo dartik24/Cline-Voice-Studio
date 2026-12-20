@@ -27,7 +27,7 @@ def discard(data, sid):
     root, records = data/"sandboxes", data/"sandbox-state"
     _check_directory(root)
     _check_directory(records)
-    paths = [root/sid, *root.glob(".preparing-"+sid+"-*")]
+    paths = [root/sid, records/sid, *root.glob(".preparing-"+sid+"-*")]
     for path in paths:
         _check_directory(path)
     for path in paths:

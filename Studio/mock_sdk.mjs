@@ -32,10 +32,13 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 let searches = 0;
 globalThis.fetch = async (url, options) => {
   const target = new URL(url);
+  if (target.href === "http://localhost:11500/api/ps") {
+    return Response.json({models:[{name:"resident",context_length:32768,size:9*2**30,size_vram:9*2**30}]});
+  }
   if (target.href === "http://localhost:11500/api/show") {
     const {model} = JSON.parse(options.body);
     if (model==="vision-test") return Response.json({capabilities:["completion","vision","tools"]});
-    if (model === "gemma4:12b" || model === "limited" || model === "large")
+    if (["gemma4:12b","limited","large","resident"].includes(model))
       return Response.json({model_info:{"general.architecture":"mock",
         "mock.context_length":model === "limited" ? 12288 : 262144,
         "general.parameter_count":model === "large" ? 35e9 : 12e9}});
@@ -53,8 +56,17 @@ globalThis.fetch = async (url, options) => {
   }
   if (String(url) !== "http://localhost:11500/api/chat") throw Error("Unexpected request "+url);
   const body=JSON.parse(options.body);
+  if (body.stream===false && body.model==="small-test" && !body.format) {
+    if (body.tools || body.messages.length!==1 || body.messages[0].content!=="review idea")
+      throw Error("Unexpected context in consultation");
+    return Response.json({message:{content:"independent recommendation"}});
+  }
   if (body.stream===false && body.format) {
     const exchange = JSON.parse(body.messages.at(-1).content);
+    if (exchange.request==="measure memory") {
+      console.log('STUDIO {"type":"memory_started"}');
+      await sleep(350);
+    }
     if (body.tools || body.messages.length!==2 || !exchange.request || !exchange.answer)
       throw Error("Summary requires only the cleaned exchange and no tools");
     const summary = exchange.request.includes("violet panel") && exchange.answer.includes("five documents")
@@ -71,8 +83,51 @@ globalThis.fetch = async (url, options) => {
   if (model==="small-test" && body.options?.num_ctx !== 8192)
     throw Error("Unexpected context size "+body.options?.num_ctx);
   const message={role:"assistant",content:"Simulated final for "+model};
-  if (prompt==="stream test") {
-    if (body.tools?.length) throw Error("Chat must not expose tools");
+  if (prompt==="consult agent" && last.role==="user" && content.includes("Agent 02")) {
+    message.content="";
+    message.tool_calls=[{function:{name:"agent_consult",arguments:{agent:2,question:"review idea"}}}];
+  } else if (last.role==="tool" && history.some(m=>m.role==="user" && m.content.endsWith("consult agent"))) {
+    message.content=prompt.slice(0,650);
+  }
+  if (prompt==="inspect shared frame" && last.role==="user") {
+    message.content="";
+    message.tool_calls=[{function:{name:"capture_window",arguments:{}}}];
+  } else if (prompt==="count shared frames" || (last.role==="tool" &&
+      history.some(m=>m.role==="user" && m.content.endsWith("inspect shared frame")))) {
+    message.content=String(history.flatMap(m=>m.images||[]).filter(data=>data.startsWith("iVBOR")).length);
+  }
+  if (prompt==="skill probe load" && last.role==="user" && content.includes("Review-marker")
+      && !content.includes("Detailed-marker") && body.tools?.some(t=>t.function.name==="load_skill")) {
+    message.content="";
+    message.tool_calls=[{function:{name:"load_skill",arguments:{name:"review"}}}];
+  } else if (prompt.endsWith("skill probe") || (last.role==="tool" &&
+      history.some(m=>m.role==="user" && m.content.endsWith("skill probe load")))) {
+    const visible = JSON.stringify(history);
+    message.content=JSON.stringify({listed:visible.includes("Review-marker"),
+      instructions:visible.includes("Detailed-marker"),loader:!!body.tools?.some(t=>t.function.name==="load_skill")});
+  }
+  if (prompt==="hold inference") {
+    console.log('STUDIO {"type":"generating"}');
+    await sleep(850);
+  }
+  if (prompt==="prompt probe") {
+    const system = history.filter(m=>m.role==="system").map(m=>m.content).join("");
+    message.content = JSON.stringify({size:system.length,tools:body.tools?.length || 0,
+      prior:JSON.stringify(history).includes("retained marker"),window:body.options.num_ctx});
+  }
+  if (prompt==="pause after sentence") {
+    const encode=(content,done=false)=>Buffer.from(JSON.stringify({model,created_at:new Date().toISOString(),
+      message:{role:"assistant",content},done,...(done?{done_reason:"stop",eval_count:6,prompt_eval_count:5}:{})})+"\n");
+    return new Response(new ReadableStream({async start(controller) {
+      controller.enqueue(encode("First sentence."));
+      await sleep(1100);
+      controller.enqueue(encode(" More words."));
+      controller.enqueue(encode("",true));
+      controller.close();
+    }}),{headers:{"Content-Type":"application/x-ndjson"}});
+  }
+  if (prompt==="stream test" || prompt==="visual stream test") {
+    if (prompt==="stream test" && body.tools?.length) throw Error("Chat must not expose tools");
     const chunks = [{thinking:"private reasoning",content:""},{content:"First sentence. More"},{content:" words."},{content:""}];
     return new Response(chunks.map((part,i)=>JSON.stringify({model,created_at:new Date().toISOString(),
       message:{role:"assistant",...part},done:i===3,...(i===3?{done_reason:"stop",eval_count:6,prompt_eval_count:5}:{})}))
@@ -120,6 +175,15 @@ globalThis.fetch = async (url, options) => {
     message.content="Team reports "+prompt.slice(0,1200);
   } else if (prompt==="window probe") {
     message.content=String(body.options?.num_ctx);
+  } else if (prompt.startsWith("recent probe")) {
+    const users = history.filter(m=>m.role==="user");
+    message.content=JSON.stringify({
+      tags:users.map(m=>String(m.content).match(/recent (?:probe|marker) (\d+)/)?.[1]).filter(Boolean),
+      calls:history.filter(m=>m.tool_calls?.length).length,
+      results:history.filter(m=>m.role==="tool").length,
+      memory:content.includes("recall-marker"),
+      tools:Boolean(body.tools?.length)
+    });
   } else if (last.role==="user" && prompt==="delegate example") {
     message.content="";
     message.tool_calls=[{function:{name:"delegate_tasks",arguments:{tasks:["request a read","write test child.txt"]}}}];
@@ -166,7 +230,7 @@ globalThis.fetch = async (url, options) => {
   } else if (last.role==="user" && prompt.startsWith("write test ")) {
     message.content="";
     message.tool_calls=[{function:{name:"editor",arguments:{path:prompt.slice(11),old_text:"",new_text:"private change"}}}];
-  } else if (last.role==="user" && prompt.includes("request a read")) {
+  } else if (last.role==="user" && prompt==="request a read") {
     message.content="";
     message.tool_calls=[{function:{name:"read_files",arguments:{files:[{path:"example.txt"}]}}}];
   } else if (prompt.includes("check compressed context")) {

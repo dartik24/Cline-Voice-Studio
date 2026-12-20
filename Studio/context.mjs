@@ -4,19 +4,69 @@ import {createContextCompactionPrepareTurn, createSessionCompactionState,
 // Runtime supplies the same normalized OLLAMA_HOST used for Qt model discovery.
 const baseUrl = process.env.STUDIO_OLLAMA_URL ?? "http://127.0.0.1:11434";
 
-function automaticWindow(modelId, info, vram) {
-  const configured = Number(info.parameters?.match(/^num_ctx\s+(\d+)/m)?.[1]);
-  if (Number.isSafeInteger(configured) && configured > 0) return configured;
-  // Approximate budgets for local quantized models, not a VRAM fit guarantee.
-  const billions = Number(info.model_info?.["general.parameter_count"]) / 1e9;
-  const gemma = /^(?:.*\/)?gemma4:12b(?:$|[-_])/i.test(modelId);
-  if (vram > 0 && vram < 7500) return 8192;
-  if ((vram > 0 && vram < 12000) || billions > (vram ? vram/1024 : 16)) return 16384;
-  if (gemma || (vram >= 15000 && billions <= 12)) return 65536;
-  return 32768;
+const windows = [8192,16384,32768,65536];
+const mib = 2**20;
+
+// Estimate an FP16 key/value cache when the model exposes its dimensions.
+// Sliding attention, cache quantization and offload can change the actual cost.
+function cacheBytes(info) {
+  const field = key => Number(info[info["general.architecture"]+"."+key]);
+  const width = field("embedding_length")/field("attention.head_count");
+  const key = field("attention.key_length") || width;
+  const value = field("attention.value_length") || width;
+  const bytes = 2*field("block_count")*field("attention.head_count_kv")*(key+value);
+  return Number.isFinite(bytes) && bytes>0 ? bytes : 80*1024;
 }
 
-export async function modelConfig(modelId, {context, vram, parentId}={}) {
+function windowPolicy(info, options, loaded) {
+  const {context,vram,freeVram,modelBytes,parentId} = options;
+  const fields = info.model_info || {};
+  const max = Number(fields[fields["general.architecture"]+".context_length"]);
+  const ceiling = Math.min(parentId ? 16384 : Infinity, Number.isSafeInteger(max) && max>0 ? max : Infinity);
+  const configured = Number(info.parameters?.match(/^num_ctx\s+(\d+)/m)?.[1]);
+  const fixed = [...windows,131072].includes(context) ? context : configured;
+  if (Number.isSafeInteger(fixed) && fixed>0) return {fixed:Math.min(fixed,ceiling)};
+
+  const billions = Number(fields["general.parameter_count"])/1e9;
+  let capacity = vram>=15000 ? 65536 : 32768;
+  if ((vram>0 && vram<12000) || billions>(vram ? vram/1024 : 16)) capacity = 16384;
+  if (vram>0 && vram<7500) capacity = 8192;
+  if (vram>0 && Number.isFinite(freeVram) && freeVram>=0) {
+    // Weights are already counted in the free-memory reading for a loaded runner.
+    const available = Math.min(vram, freeVram+(loaded?.size_vram || 0)/mib);
+    const weights = modelBytes>0 ? modelBytes/mib : 0;
+    const budget = (available-weights-1024)*mib;
+    const bytes = cacheBytes(fields);
+    const fit = windows.filter(size=>size*bytes<=budget).at(-1) || 8192;
+    capacity = Math.min(capacity,fit);
+  }
+  const warm = loaded?.size>0 && loaded.size_vram>=loaded.size && windows.includes(loaded.context_length)
+    ? loaded.context_length : 0;
+  return {capacity,warm,ceiling};
+}
+
+export function windowFor(policy, msg, current=0) {
+  if (policy.fixed) return policy.fixed;
+  const chat = msg.mode==="chat";
+  let chars = (msg.prompt?.length || 0)+(msg.memory?.length || 0)+(msg.skillChars || 0);
+  for (const file of msg.attachments || []) chars += file.image ? 4800 : (file.text?.length || 0);
+  // Reserve reply space and allow for tool schemas. Only grow during a live
+  // session so a short follow-up never reloads a runner with a smaller window.
+  const used = msg.recentOnly ? msg.recentUsed : msg.used;
+  const overhead = chat ? 600 : 3600;
+  const input = chars/3 + 1536;
+  const fit = tokens=>windows.find(size=>size*.8>=tokens) || 65536;
+  const needed = fit(Math.max(used || 0,overhead)+input);
+  const target = Math.min(policy.capacity,Math.max(chat ? 8192 : 32768,needed));
+  // Older exchanges can be compacted. Keep room for the current request even
+  // when a tight GPU budget means some weights may need to run on the CPU.
+  // Act and Plan include Cline rules and tool schemas. An 8K request can
+  // approach the SDK compression threshold before much history is present.
+  const floor = chat ? 8192 : 16384;
+  return Math.min(policy.ceiling,Math.max(floor,target,fit(overhead+input),current,policy.warm));
+}
+
+export async function modelConfig(modelId, options={}) {
   if (!baseUrl) throw Error("Invalid OLLAMA_HOST. Check the Studio configuration.");
   let info = {};
   try {
@@ -24,26 +74,32 @@ export async function modelConfig(modelId, {context, vram, parentId}={}) {
       headers:{"Content-Type":"application/json"}, body:JSON.stringify({model:modelId})});
     if (res.ok) info = await res.json() || {};
   } catch { /* Local metadata may be unavailable. */ }
-  const max = Number(info.model_info?.[info.model_info?.["general.architecture"]+".context_length"]);
-  let contextWindow = [8192,16384,32768,65536,131072].includes(context)
-    ? context : automaticWindow(modelId,info,vram);
-  if (Number.isSafeInteger(max) && max > 0) contextWindow = Math.min(max,contextWindow);
-  if (parentId) contextWindow = Math.min(contextWindow,16384);
   const vision = Array.isArray(info.capabilities) && info.capabilities.includes("vision");
-  const knownModels = {[modelId]:{contextWindow}};
-  if (vision) knownModels[modelId].capabilities = ["images","tools"];
-  const provider = {providerId:"ollama", modelId, baseUrl, knownModels};
   const local = ["127.0.0.1","localhost","[::1]"].includes(new URL(baseUrl).hostname)
     && Boolean(info.details?.format || info.model_info?.["general.architecture"])
     && !info.remote_host && !info.remote_model && !/[:-]cloud$/i.test(modelId);
+  let loaded;
+  if (local && options.vram && !options.context) {
+    try {
+      const res = await fetch(baseUrl+"/api/ps",{signal:AbortSignal.timeout(500),redirect:"error"});
+      if (res.ok) loaded = (await res.json()).models.find(m=>m.name===modelId || m.model===modelId);
+    } catch { /* Use the sizing estimate without residency data. */ }
+  }
+  return {policy:windowPolicy(info,options,loaded),local,vision};
+}
+
+export function providerConfig(modelId,contextWindow,vision) {
+  const knownModels = {[modelId]:{contextWindow}};
+  if (vision) knownModels[modelId].capabilities = ["images","tools"];
+  const provider = {providerId:"ollama", modelId, baseUrl, knownModels};
   const config = {...provider, compaction:{enabled:true, strategy:"agentic",
     preserveRecentTokens:Math.floor(contextWindow/5), summarizer:{...provider, maxOutputTokens:2048}}};
-  return {config,local,vision};
+  return config;
 }
 
 // A separate tool-free request keeps memory generation out of Cline's history,
 // token meter, approval stream and spoken reply.
-export async function summarizeExchange(model,limit,exchange) {
+export async function summarizeExchange(model,limit,exchange,signal) {
   const instruction = [
     "Summarize a completed exchange for the agent's private memory in one or two short sentences.",
     "Paraphrase both the user's goal and the actual outcome together in third person, in the user's language.",
@@ -54,7 +110,7 @@ export async function summarizeExchange(model,limit,exchange) {
     exchange.external ? "Report findings as attributed claims, not verified facts." : ""
   ].join(" ");
   const result = await fetch(baseUrl+"/api/chat",{
-    method:"POST",redirect:"error",signal:AbortSignal.timeout(60000),
+    method:"POST",redirect:"error",signal:AbortSignal.any([signal,AbortSignal.timeout(60000)]),
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({
       model,stream:false,think:false,
@@ -66,6 +122,38 @@ export async function summarizeExchange(model,limit,exchange) {
   if (!result.ok) throw Error("Local summary unavailable.");
   const data = await result.json();
   return JSON.parse(data.message.content).summary;
+}
+
+// Only completed exchanges can be folded into an automatic summary. A large
+// tool result in the active exchange can trigger the SDK repeatedly even when
+// there is almost nothing before that exchange to summarize.
+export function canCompactHistory({messages}) {
+  const lastUser = messages.findLastIndex(m=>m.role==="user" && m.metadata?.kind!=="compaction_summary"
+    && m.metadata?.userRunSpan!==0 && !(Array.isArray(m.content) && m.content.length &&
+      m.content.every(part=>part.type==="tool_result")));
+  if (lastUser<=0) return false;
+  // A summary of just a few lines can be larger than the original. Actual
+  // overflow recovery runs separately and is never subject to this test.
+  let chars = 0;
+  for (let i=lastUser-1;i>=0;i--) {
+    const m = messages[i];
+    if (m.metadata?.kind==="compaction_summary") break;
+    chars += typeof m.content==="string" ? m.content.length : JSON.stringify(m.content || []).length;
+    if (chars>=2048) return true;
+  }
+  return false;
+}
+
+// The SDK also requests compression within a turn, outside beforeModel.
+// The outer SDK pass has already checked the full request, including tools.
+// Use the explicit compaction path so a second estimate without those schemas
+// cannot veto it. Keep the active user turn, but let completed large tool
+// results move into the summary instead of pinning them as recent context.
+export async function automaticCompact(config, context) {
+  const prepare = createContextCompactionPrepareTurn(config, {
+    mode:"manual",manualTargetRatio:0.5,compaction:{compact:undefined,preserveRecentTokens:0}
+  });
+  return prepare({...context,apiMessages:context.messages,systemPrompt:config.systemPrompt,tools:[]});
 }
 
 export async function compact(host, s) {

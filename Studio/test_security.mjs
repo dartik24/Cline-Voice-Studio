@@ -12,7 +12,29 @@ const root = process.cwd();
 const data = await mkdtemp(join(await realpath(tmpdir()),"studio-scan-"));
 test.after(()=>rm(data,{recursive:true,force:true}));
 process.env.CLINE_DIR = join(data,"state","sdk");
-const {withinWorkspace,workspace,review} = await import("./sandbox.mjs");
+const {withinWorkspace,workspace,review,restorePoint} = await import("./sandbox.mjs");
+
+test("checkpoint restores sandbox files across ignore changes without touching the source",async()=>{
+  const id="d".repeat(32),folder=join(data,"snapshot-project");
+  await mkdir(folder);
+  await writeFile(join(folder,"file.txt"),"original");
+  const signal=new AbortController().signal;
+  const cwd=await workspace({id,folder},signal);
+  const s={id,config:{cwd}};
+  await writeFile(join(cwd,"file.txt"),"sandbox");
+  await writeFile(join(cwd,".gitignore"),"notes.tmp\n");
+  await writeFile(join(cwd,"notes.tmp"),"keep");
+  await restorePoint(s,false,signal);
+  await writeFile(join(cwd,".gitignore"),"");
+  await writeFile(join(cwd,"file.txt"),"changed");
+  await writeFile(join(cwd,"new.txt"),"extra");
+  await restorePoint(s,true,signal);
+  assert.equal(fs.readFileSync(join(cwd,"file.txt"),"utf8"),"sandbox");
+  assert.equal(fs.readFileSync(join(cwd,"notes.tmp"),"utf8"),"keep");
+  assert.equal(fs.existsSync(join(cwd,"new.txt")),false);
+  assert.equal(fs.readFileSync(join(folder,"file.txt"),"utf8"),"original");
+  await assert.rejects(restorePoint({...s,config:{cwd:folder}},true,signal));
+});
 
 test("copy and review honor nested ignore rules without inventing deletes",async()=>{
   const folder = join(data,"project");
@@ -73,7 +95,7 @@ const allowed = (name,input)=>withinWorkspace(root,name,input);
 
 test("only reviewed tool arguments are accepted",()=>{
   const samples = {
-    search_codebase:{queries:["sample"]}, editor:{path:"sample",new_text:""},
+    search_codebase:{queries:["sample"]}, editor:{path:"sample",new_text:""},load_skill:{name:"review"},
     read_files:{files:[{path:"sample",start_line:1,end_line:null}]},
     apply_patch:{input:"*** Begin Patch\n*** Add File: sample\n+text\n*** End Patch"},
     web_search:{query:"sample"},fetch_web_content:{requests:[{url:"https://example.org",prompt:"read"}]},
@@ -87,6 +109,13 @@ test("only reviewed tool arguments are accepted",()=>{
     assert.equal(allowed(name,{}),false,name);
   }
   assert.equal(allowed("future_tool",{}),false);
+  assert.equal(allowed("project_map",{}),true);
+  assert.equal(allowed("run_tests",{path:"../outside"}),false);
+  assert.equal(allowed("performance_profile",{path:"sample.py",command:"echo"}),false);
+  assert.equal(allowed("capture_window",{handle:1}),false);
+  assert.equal(allowed("calculator",{expression:"2+3"}),true);
+  assert.equal(allowed("compare_documents",{path:"inside",other:"../outside"}),false);
+  assert.equal(allowed("load_skill",{name:"../other"}),false);
   assert.equal(allowed("read_files",{files:[{path:"file",root:"elsewhere"}]}),false);
   assert.equal(allowed("read_files",{files:[{path:"file",file_path:"other"}]}),false);
   assert.equal(allowed("search_codebase",{queries:[{root:"elsewhere"}]}),false);

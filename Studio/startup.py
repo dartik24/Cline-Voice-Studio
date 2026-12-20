@@ -14,6 +14,32 @@ from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply,
 
 TITLE = "Cline Voice Studio"
 
+# Only these values may cross the settings file / process boundary.
+ENGINE_OPTIONS = {
+    "OLLAMA_KV_CACHE_TYPE": ("f16","q8_0","q4_0"),
+    "OLLAMA_FLASH_ATTENTION": ("1","0"),
+    "OLLAMA_KEEP_ALIVE": ("0","2m","5m","15m","30m","1h","-1"),
+    "OLLAMA_NUM_PARALLEL": ("1","2","3","4","8"),
+    "OLLAMA_MAX_LOADED_MODELS": ("1","2","3","4"),
+    "OLLAMA_GPU_OVERHEAD": tuple(str(mib*1024**2) for mib in (0,512,1024,2048,4096)),
+    "OLLAMA_LOAD_TIMEOUT": ("2m","5m","10m","20m"),
+}
+
+
+def load_engine(path):
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError,ValueError):
+        return {}
+    if not isinstance(raw,dict):
+        return {}
+    settings = {k:raw[k] for k,values in ENGINE_OPTIONS.items() if raw.get(k) in values}
+    if settings.get("OLLAMA_FLASH_ATTENTION")=="0":
+        settings["OLLAMA_KV_CACHE_TYPE"] = "f16"
+    elif settings.get("OLLAMA_KV_CACHE_TYPE") in ("q8_0","q4_0"):
+        settings["OLLAMA_FLASH_ATTENTION"] = "1"
+    return settings
+
 
 def ollama_url():
     """Normalize the client endpoint once for both Qt and the SDK worker."""
@@ -65,7 +91,7 @@ def focus_window(pid):
     return True
 
 
-def start_server():
+def start_server(settings=None):
     url = ollama_url()
     if not can_start(url):
         raise OSError("Start the configured Ollama server separately.")
@@ -79,7 +105,7 @@ def start_server():
         exe = str(installed)
     # The model service is shared and may outlive this window. Never close a user's server.
     return subprocess.Popen(
-        [exe, "serve"], cwd=Path(exe).parent, env=dict(os.environ, OLLAMA_HOST=host),
+        [exe, "serve"], cwd=Path(exe).parent, env=dict(os.environ, **(settings or {}), OLLAMA_HOST=host),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
 
@@ -88,9 +114,13 @@ class Ollama(QObject):
     """Probe the local API without blocking the window or running an inference."""
     finished = pyqtSignal(list, str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, settings_path=None):
         super().__init__(parent)
         self.server = None
+        self.settings_path = settings_path
+        self.launched_with = None
+        self.quantizations = {}
+        self.sizes = {}
         self.url = ollama_url()
         self.network = QNetworkAccessManager(self)
         self.network.setProxy(QNetworkProxy(QNetworkProxy.NoProxy))
@@ -99,6 +129,31 @@ class Ollama(QObject):
         self.retry.setSingleShot(True)
         self.retry.timeout.connect(self.check)
         self.deadline = time.monotonic() + 25
+
+    def owns_server(self):
+        return self.server is not None and self.server.poll() is None
+
+    def reconnect(self):
+        """Called only after confirmation. Never target an external process."""
+        self.deadline = time.monotonic() + 25
+        self.retry.stop()
+        if self.owns_server():
+            try:
+                self.server.terminate()
+            except OSError as exc:
+                self.finished.emit([],f"Could not stop Ollama. {exc}")
+                return
+        self.wait_for_exit()
+
+    def wait_for_exit(self):
+        if self.owns_server():
+            if time.monotonic() >= self.deadline:
+                self.finished.emit([],"Ollama is still stopping. Retry in Settings.")
+            else:
+                QTimer.singleShot(150,self.wait_for_exit)
+            return
+        self.server = self.launched_with = None
+        self.check()
 
     def check(self):
         if not self.url:
@@ -119,6 +174,11 @@ class Ollama(QObject):
                 names = [model["name"] for model in models]
                 if not all(isinstance(name, str) for name in names):
                     raise ValueError
+                self.sizes = {m["name"]:m["size"] for m in models
+                              if type(m.get("size")) is int and m["size"]>0}
+                self.quantizations = {m["name"]:m["details"]["quantization_level"] for m in models
+                                      if isinstance(m.get("details"),dict) and
+                                      isinstance(m["details"].get("quantization_level"),str)}
             except (ValueError, TypeError, KeyError):
                 self.finished.emit([], f"Unexpected response from {self.url}. Check the Ollama service.")
                 return
@@ -129,7 +189,9 @@ class Ollama(QObject):
             return
         if error == QNetworkReply.ConnectionRefusedError and self.server is None and can_start(self.url):
             try:
-                self.server = start_server()
+                settings = load_engine(self.settings_path) if self.settings_path else {}
+                self.server = start_server(settings)
+                self.launched_with = settings
             except OSError as exc:
                 self.finished.emit([], f"Could not start Ollama. {exc}")
                 return

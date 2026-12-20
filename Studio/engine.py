@@ -14,6 +14,8 @@ import uuid
 
 from PyQt5.QtCore import QObject, pyqtSignal
 from startup import ollama_url
+from skills import read_library
+from actions import LIVE
 
 APP = Path(__file__).resolve().parent
 DATA = Path(os.environ["LOCALAPPDATA"]) / "ClineVoiceStudio"
@@ -115,6 +117,7 @@ class Session:
         self.parent_agent = None
         self.batch = None
         self.queued = False
+        self.waiting_model = False
         self.outcome = ""
         self.legacy = False
         self.auto_approve = {}
@@ -123,6 +126,8 @@ class Session:
         self.model = model
         self.sandboxed = False
         self.used = None
+        self.recent_only = False
+        self.recent_used = None
         self.limit = None
         self.estimated = False
         self.compressing = False
@@ -134,11 +139,16 @@ class Session:
         self.expanded_actions = set()
         self.draft = ""
         self.attachments = []
+        self.shared_frames = []
         self.vision_model = None
         self.vision = None
         self.ready = False
         self.turn = 0
         self.performance = self.sentences = None
+        self.preview = ""
+        self.preview_step = None
+        self.coding = False
+        self.reviewing = False
         self.silenced_turn = None
         self.voice_input = None
         self.busy = False
@@ -159,7 +169,7 @@ class Session:
 
     @property
     def thinking(self):
-        return self.busy and not (self.stopping or self.requests or self.command or self.running_tools)
+        return self.busy and not (self.stopping or self.waiting_model or self.requests or self.command or self.running_tools)
 
     @property
     def status(self):
@@ -167,6 +177,8 @@ class Session:
             return "Stopping"
         if self.queued:
             return "Queued"
+        if self.waiting_model:
+            return "Waiting for model"
         if self.batch:
             return "Waiting for children"
         if self.compressing:
@@ -175,7 +187,14 @@ class Session:
             return "Needs approval"
         if self.command:
             return "Running command"
+        if self.busy and self.running_tools and self.pending_actions:
+            _,tool,_ = next(reversed(self.pending_actions.values()))
+            return LIVE.get(tool,"Using tools")
         if self.thinking:
+            if self.preview:
+                return "Coding" if self.coding else "Writing reply"
+            if self.reviewing:
+                return "Reviewing results"
             return "Thinking"
         if self.busy:
             return "Using tools"
@@ -194,6 +213,7 @@ class Session:
     def save(self, folder):
         data = {key: getattr(self, key) for key in ("id", "agent", "legacy", "folder", "model", "mode",
                                                     "messages", "action_details", "ready", "turn", "sandboxed",
+                                                    "recent_only", "recent_used",
                                                     "used", "limit", "estimated", "parent_id", "parent_agent", "outcome")}
         data["updated"] = time.time()
         path = folder/(self.id + ".json")
@@ -231,7 +251,8 @@ class Session:
         session.ready = data["ready"]
         session.sandboxed = data.get("sandboxed") is True
         session.estimated = data.get("estimated") is True
-        for key in ("used", "limit"):
+        session.recent_only = data.get("recent_only") is True
+        for key in ("used", "limit", "recent_used"):
             value = data.get(key)
             if type(value) is int and value > 0:
                 setattr(session, key, value)
@@ -259,6 +280,7 @@ class Roster:
             prior = data["legacy"]
             muted = data.get("muted", [])
             tools = data.get("tools", {})
+            skills = data.get("skills", {})
             contexts = data.get("contexts")
             if isinstance(contexts,dict):
                 self.contexts = {k:v for k,v in contexts.items() if v in (8192,16384,32768,65536,131072)}
@@ -273,6 +295,7 @@ class Roster:
                 numbers = [n for n in numbers if n not in children]
         except (KeyError, TypeError, ValueError, OSError):
             numbers, prior, muted, tools, unrestricted = [1, 2], {}, [], {}, []
+            skills = {}
             split = True
         records = [s for s in records if not s.parent_id]
         self.muted = {n for n in muted if type(n) is int and n in numbers} if isinstance(muted, list) else set()
@@ -297,6 +320,7 @@ class Roster:
         if not self.numbers:
             self.numbers.add(1)
         self.tools = {}
+        self.skills = read_library(skills,self.numbers)
         if isinstance(tools, dict):
             for number in self.numbers:
                 choices = tools.get(str(number))
@@ -318,5 +342,6 @@ class Roster:
         write_json(self.path, {"agents": sorted(self.numbers), "legacy": self.legacy,
                                "splitCommands": True, "temporaryChildren": True,
                                "contexts":self.contexts,
+                               "skills":self.skills,
                                "muted": sorted(self.muted & self.numbers),
                                "tools": {str(n):v for n,v in self.tools.items() if n in self.numbers and v}})

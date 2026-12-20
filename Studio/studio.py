@@ -16,12 +16,14 @@ from PyQt5.QtCore import Qt, QEvent, QLockFile, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
                              QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTextBrowser,
+                             QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QVBoxLayout, QWidget)
 
 from engine import APP, DATA, DEFAULT_MODEL, Runtime, Session, Roster, history, write_json
 from permissions import AgentTools, TOOLS, READ_ONLY, allowed, load_defaults, tool_enabled
-from startup import TITLE, Ollama, focus_window
+from permissions import EXTRA, HOST, KINDS, MANUAL
+from startup import TITLE, Ollama, can_start, focus_window
+from engine_menu import EngineDialog
 from identity import set_taskbar_identity, shell_icon
 from workspaces import MergeReview, discard, forget_copy
 from memory import Memory, command, project_save_requested, project_summary
@@ -30,6 +32,10 @@ from actions import COMPLETED, describe
 from attachments import FILTER, MAX_FILES, picture, prepare_file
 from transcription import Whisper
 from performance import Performance, Turn
+from live_text import LiveLog
+from window_capture import share_window
+from visual_tools import compare
+from skills import SkillsDialog, selected as selected_skills
 
 # Reuse the working audio stack without starting the VS Code client.
 sys.path.insert(0, str(APP.parent/"Avatar"))
@@ -52,6 +58,15 @@ class VoiceLine(NamedTuple):
 
 # Short fixed phrases keep private filenames, commands and tool output out of speech.
 APPROVALS = {
+    "capture_window":"share a window", "capture_region":"share part of a window",
+    "capture_sequence":"share three frames", "run_tests":"run tests with Windows permissions",
+    "performance_profile":"profile a Python script", "memory_profile":"measure Python memory use",
+    "code_coverage":"run tests for coverage", "simulate_game_logic":"run a game simulation",
+    "benchmark_compare":"run a benchmark", "git_blame":"read the original Git history",
+    "checkpoint":"save a checkpoint", "rollback":"restore the sandbox checkpoint",
+    "search_papers":"search academic papers", "memory_search":"search saved notes",
+    "agent_consult":"ask another agent", "model_compare":"compare two models",
+    "load_skill": "load skill instructions",
     "delete_children": "delete child agents and discard their unmerged work",
     "delegate_tasks": "delegate tasks to child agents",
     "read_pdf": "read a PDF", "read_document": "read a document", "read_spreadsheet": "read a spreadsheet",
@@ -160,6 +175,10 @@ class Studio(QWidget):
         self.index = 0
         self.hover_index = -1
         self.vram = 0
+        self.free_vram = None
+        self.ollama = Ollama(self,data/"engine.json")
+        self.ollama.finished.connect(self.models_loaded)
+        self.applying_engine = False
         self.build()
         self.whisper = Whisper(self)
         self.whisper.completed.connect(self.finish_recording)
@@ -183,8 +202,6 @@ class Studio(QWidget):
                 self.gpu_timer.start()
                 self.check_gpu()
             self.footer.setText("Connecting to local Ollama...")
-            self.ollama = Ollama(self)
-            self.ollama.finished.connect(self.models_loaded)
             self.ollama.check()
             QTimer.singleShot(0, self.warm_start)
 
@@ -202,6 +219,7 @@ class Studio(QWidget):
 
     def update_gpu(self,total,free):
         self.vram = total
+        self.free_vram = free
         self.gpu.setText(f"GPU   {free/1024:.1f} / {total/1024:.0f} GiB free")
         self.gpu.setStyleSheet("color:#ffbc75" if free<1536 else "")
         self.gpu.setToolTip("Low GPU memory. Additional models may run partly on CPU." if free<1536
@@ -238,8 +256,11 @@ class Studio(QWidget):
         logo.setPixmap(self.windowIcon().pixmap(32, 32))
         brand.addWidget(logo)
         brand.addWidget(label("Voice Studio", "brand"), 1)
-        self.memory_button = button("Memory", self.show_memory)
+        self.memory_button = button("Memory", self.show_memory,"compact")
         brand.addWidget(self.memory_button)
+        self.settings_button = button("Settings",self.show_settings,"compact")
+        self.settings_button.setToolTip("Ollama startup settings for all agents")
+        brand.addWidget(self.settings_button)
         side.addLayout(brand)
         stats = QHBoxLayout()
         stats.addWidget(label("CLINE   /   LOCAL SDK", "eyebrow"))
@@ -287,14 +308,17 @@ class Studio(QWidget):
         self.heading = label("", "heading")
         top.addWidget(self.heading)
         self.status = label("", "status")
+        self.status.setWordWrap(True)
         top.addWidget(self.status)
         top.addStretch()
         self.mode = QComboBox()
         self.mode.addItems(["Act", "Plan", "Chat"])
         self.mode.currentTextChanged.connect(self.change_mode)
-        self.mode.setToolTip("Chat speaks sentences early with all tools disabled. Plan allows reads and searches. Act enables approved actions.")
+        self.mode.setToolTip("All modes can speak while typing. Chat disables tools. Plan allows reads and searches. Act enables approved actions.")
         self.tools_button = button("Tools", self.configure_tools)
         top.addWidget(self.tools_button)
+        self.skills_button = button("Skills",self.configure_skills)
+        top.addWidget(self.skills_button)
         top.addWidget(self.mode)
         self.cancel_button = button("Cancel task", self.cancel, "danger")
         main.addLayout(top)
@@ -312,6 +336,7 @@ class Studio(QWidget):
         row.addWidget(self.model)
         main.addLayout(row)
         meter = QHBoxLayout()
+        meter.setSpacing(5)
         meter.addWidget(label("CONTEXT", "eyebrow"))
         self.context_choice = QComboBox()
         self.context_choice.setAccessibleName("Context window for this model")
@@ -321,8 +346,14 @@ class Studio(QWidget):
         self.context_choice.setStyleSheet("QComboBox {padding:3px 8px;}")
         self.context_choice.currentIndexChanged.connect(self.set_window)
         meter.addWidget(self.context_choice)
+        self.recent_only = QCheckBox("Recent turns")
+        self.recent_only.setToolTip("Send this request and up to three previous exchanges in any mode. "
+            "Older instructions and files may be omitted. Saved history and memory are kept.")
+        self.recent_only.clicked.connect(self.change_recent)
+        meter.addWidget(self.recent_only)
         self.context_bar = QProgressBar()
         self.context_bar.setAccessibleName("Context window used")
+        self.context_bar.setMinimumWidth(32)
         self.context_bar.setFixedHeight(8)
         self.context_bar.setTextVisible(False)
         meter.addWidget(self.context_bar, 1)
@@ -356,7 +387,7 @@ class Studio(QWidget):
         intro.addLayout(starters)
         intro.addStretch()
         main.addWidget(self.welcome, 1)
-        self.log = QTextBrowser()
+        self.log = LiveLog()
         self.log.setOpenLinks(False)
         self.log.anchorClicked.connect(self.toggle_action)
         self.log.setPlaceholderText("Type a task or press Space to talk to this agent.")
@@ -505,7 +536,14 @@ class Studio(QWidget):
         self.context_choice.setCurrentIndex(self.context_choice.findData(limit))
         self.context_choice.blockSignals(False)
         self.context_choice.setToolTip("Child agents use at most 16K." if s.parent_id else
-            "Saved per model. Auto uses model metadata and GPU capacity. Choose before starting a chat.")
+            "Auto considers mode, prompt size, GPU memory and loaded models. "
+            "A manual size is saved per model. Choose before starting a chat.")
+
+    def model_budget(self,s):
+        service = getattr(self,"ollama",None)
+        return dict(context=self.roster.contexts.get(s.model),vram=self.vram,freeVram=self.free_vram,
+                    modelBytes=service.sizes.get(s.model) if service else None,
+                    used=s.used,recentUsed=s.recent_used)
 
     def set_window(self):
         s = self.active
@@ -521,8 +559,31 @@ class Studio(QWidget):
             self.roster.contexts = previous
             self.sync_window()
 
+    def show_settings(self):
+        dialog = EngineDialog(self)
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def can_apply_engine(self):
+        return (can_start(self.ollama.url) and not self.starting and not self.pending_summaries
+                and not self.recording and not self.transcribing and
+                not any(s.busy or s.queued or s.batch for s in self.sessions))
+
+    def reconnect_engine(self):
+        if not self.can_apply_engine():
+            self.footer.setText("Saved for the next Ollama start. Reconnect when Studio is idle.")
+            return
+        self.starting = self.applying_engine = True
+        self.footer.setText("Connecting to local Ollama...")
+        self.render()
+        self.ollama.reconnect()
+
     def models_loaded(self, names, message):
         self.starting = False
+        if self.applying_engine and not message:
+            message = ("Studio launched Ollama with the saved settings." if self.ollama.owns_server()
+                       else "Connected to an existing server. Saved settings apply when Studio starts Ollama.")
+        self.applying_engine = False
         if names and DEFAULT_MODEL not in names:
             for session in self.sessions:
                 if not session.ready and not session.messages and session.model == DEFAULT_MODEL:
@@ -530,6 +591,10 @@ class Studio(QWidget):
         self.model.blockSignals(True)
         self.model.clear()
         self.model.addItems(names)
+        for i,name in enumerate(names):
+            quant = self.ollama.quantizations.get(name)
+            if quant:
+                self.model.setItemData(i,f"{name}   /   Weights {quant}",Qt.ToolTipRole)
         self.model.setEditText(self.active.model)
         self.model.blockSignals(False)
         self.sync_window()
@@ -576,6 +641,11 @@ class Studio(QWidget):
         self.show_permissions()
 
     def show_permissions(self):
+        skills = self.agent_skills(self.active)
+        self.skills_button.setText(f"Skills   {len(skills)}" if skills else "Skills")
+        self.skills_button.setEnabled(not self.deleting and not self.active.parent_id)
+        hint = "Children inherit their parent's skills." if self.active.parent_id else "Manage skills for this agent"
+        self.skills_button.setToolTip("\n".join([hint]+["/"+row["name"] for row in skills]))
         if self.active.mode=="chat":
             self.tools_button.setText("Chat • Tools off")
             self.tools_button.setToolTip("Switch to Act or Plan to use tools.")
@@ -596,6 +666,21 @@ class Studio(QWidget):
                 self.tools_button.setToolTip("Edit permissions on the parent. Children cannot delegate or run global commands.")
         else:
             self.tools_button.setToolTip("Waiting for the local Cline SDK tool list")
+
+    def agent_skills(self,s):
+        owner = self.parent_session(s) if s.parent_id else s
+        return selected_skills(self.roster.skills,owner.agent) if owner else []
+
+    def configure_skills(self):
+        s = self.active
+        dialog = SkillsDialog(self,s,self.roster.skills)
+        if dialog.exec_() and s in self.sessions:
+            previous = self.roster.skills
+            self.roster.skills = dialog.library
+            if not self.save_roster():
+                self.roster.skills = previous
+            self.show_permissions()
+        dialog.deleteLater()
 
     def configure_tools(self):
         s = self.active
@@ -657,6 +742,7 @@ class Studio(QWidget):
         if not parent:
             return dict.fromkeys(TOOLS,"off")
         settings = dict(self.roster.tools.get(parent.agent,{}),delegate_tasks="off",run_commands="off")
+        settings.update(dict.fromkeys(HOST,"off"))
         if parent.mode=="plan":
             settings.update(dict.fromkeys(TOOLS.keys()-READ_ONLY,"off"))
         return settings
@@ -667,6 +753,8 @@ class Studio(QWidget):
     def tool_options(self,s):
         settings = self.tool_settings(s)
         return dict(disabled=self.disabled_tools(s),allowShell=tool_enabled("run_commands",settings),
+                    extras=[name for name in EXTRA if tool_enabled(name,settings)],
+                    peers=[dict(agent=p.agent,model=p.model) for p in self.sessions if p is not s and not p.parent_id],
                     delegate=tool_enabled("delegate_tasks",settings),
                     childAgents=[dict(agent=c.agent,task=c.title,status=c.status)
                                  for c in self.children_of(s)])
@@ -751,7 +839,7 @@ class Studio(QWidget):
             if not ids or req.setdefault("child_ids",ids)!=ids:
                 self.respond(s,token,False)
             return
-        if not tool_enabled(tool,settings):
+        if not tool_enabled(tool,settings) or (tool in HOST and not tool_enabled("run_commands",settings)):
             self.respond(s,token,False)
         elif tool in allowed(self.parent_session(s) or s, self.defaults, settings):
             self.respond(s, token, True, automatic=True)
@@ -795,6 +883,7 @@ class Studio(QWidget):
         self.add_button.setEnabled(not listening)
         self.recent.setEnabled(not listening)
         self.manage.setEnabled(not listening)
+        self.settings_button.setEnabled(not self.starting)
         self.show_permissions()
         self.audio_label()
         pending = next((c for c in self.children_of(s) if c.requests),None)
@@ -822,7 +911,7 @@ class Studio(QWidget):
         self.cancel_button.setText("Cancel group" if s.batch else "Cancel compression" if s.manual_compression else "Cancel task")
         self.cancel_button.setEnabled(not s.stopping)
         self.talk_button.setText("Cancel recording" if listening else "Talk   [Space]")
-        self.talk_button.setEnabled(not (s.stopping or locked))
+        self.talk_button.setEnabled(not (s.stopping or locked or self.applying_engine))
         self.send_button.setText("Interrupt" if s.busy else "Send")
         self.send_button.setToolTip("Stop this turn and send a correction" if s.busy else "Send this task")
         self.send_button.setEnabled(self.show_attachments(s) and not (self.starting or listening or s.stopping or locked or
@@ -838,9 +927,13 @@ class Studio(QWidget):
             if key:
                 req = s.requests[key]
                 self.approve.setText("Delete permanently" if req["tool"]=="delete_children" else "Approve once")
+                if KINDS.get(req["tool"])=="capture":
+                    self.approve.setText("Choose window…")
+                elif req["tool"]=="rollback":
+                    self.approve.setText("Restore files")
                 title = {"web_search":"Search the web using DuckDuckGo",
                          "delete_children":"child deletion",
-                         "delegate_tasks":"Assign child tasks"}.get(req["tool"],req["tool"])
+                         "delegate_tasks":"Assign child tasks"}.get(req["tool"],EXTRA.get(req["tool"],req["tool"]))
                 self.review_title.setText(f"{s.name}   /   Review {title}")
                 if req["tool"]=="delete_children":
                     children = self.deletion_targets(s,req)
@@ -857,6 +950,15 @@ class Studio(QWidget):
                         preview = str(exc)
                 else:
                     preview = json.dumps(req["input"], ensure_ascii=False, indent=2)
+                    if req["tool"] in HOST:
+                        preview = ("Runs with your Windows permissions outside filesystem isolation. "
+                                   "Only approve trusted projects.\n"+req.get("description","")+"\n"+preview)
+                    elif req["tool"]=="rollback":
+                        preview = "Replace sandbox files and remove new working files since the checkpoint. This cannot be undone."
+                    elif KINDS.get(req["tool"])=="capture":
+                        preview = "Choose a window and review the image before sharing. Cancel to decline."
+                    elif req["tool"] in EXTRA:
+                        preview = req.get("description","")+"\n"+preview
                 self.preview.setPlainText(preview)
 
     def toggle_action(self, url):
@@ -872,9 +974,11 @@ class Studio(QWidget):
         position = bar.value()
         self.log.setUpdatesEnabled(False)
         try:
+            self.log.discard()
             self.log.clear()
             for index,(role,text) in enumerate(self.active.messages):
                 self.draw(role,text,index)
+            self.show_preview(self.active,self.active.preview,immediate=True)
             bar.setValue(position if keep_position else bar.maximum())
         finally:
             self.log.setUpdatesEnabled(True)
@@ -900,12 +1004,43 @@ class Studio(QWidget):
         self.log.append(f'<p style="margin-top:12px;color:{color}"><b>{html.escape(author)}</b></p>'
                         f'<p style="margin-bottom:10px;white-space:pre-wrap">{body}</p>')
 
+    def show_preview(self,s,text,immediate=False):
+        if s is self.active and text:
+            self.log.stream(s.name,accent(s.agent-1),text,immediate=immediate)
+
+    def clear_preview(self,s):
+        s.preview = ""
+        s.coding = False
+        s.preview_step = None
+        if s is self.active:
+            self.log.discard()
+
+    def speak_delta(self,s,text):
+        reader = s.sentences
+        if not reader or s.silenced_turn==s.turn or s.agent in self.roster.muted:
+            return
+        phrase = reader.feed(text,paused=not text)
+        if phrase:
+            if s is self.active:
+                self.log.flush()
+            self.queue_report(s,phrase)
+        if text and text[-1] in ".!?\u3002\uff01\uff1f":
+            # A provider may pause after punctuation before sending a space.
+            # Let the next token disambiguate filenames and abbreviations.
+            length = len(s.preview)
+            def pause():
+                if s.sentences is reader and len(s.preview)==length and s.busy and not s.stopping:
+                    self.speak_delta(s,"")
+            QTimer.singleShot(120,pause)
+
     def add(self, s, role, text):
         s.messages.append([role, text])
         if s is self.active:
             bar = self.log.verticalScrollBar()
             follow = bar.value() >= bar.maximum()-4 or role=="You"
+            self.log.discard()
             self.draw(role, text,len(s.messages)-1)
+            self.show_preview(s,s.preview,immediate=True)
             if follow:
                 bar.setValue(bar.maximum())
         else:
@@ -1181,6 +1316,8 @@ class Studio(QWidget):
         self.sessions.remove(agent)
         self.roster.muted.discard(agent.agent)
         self.roster.tools.pop(agent.agent,None)
+        for row in self.roster.skills.values():
+            row["agents"].pop(str(agent.agent),None)
         if not self.sessions:
             self.sessions.append(Session(str(APP.parent/"task"), agent=self.next_number()))
         self.orb.reset_satellites()
@@ -1192,23 +1329,34 @@ class Studio(QWidget):
             self.index = self.sessions.index(selected)
         self.select(self.index)
 
+    def change_recent(self, checked):
+        s = self.active
+        s.recent_only = checked
+        if s.messages:
+            self.save(s)
+        self.show_context(s, bool(self.recording))
+
     def show_context(self, s, listening):
-        self.compress_button.setEnabled(s.ready and not (s.busy or listening or self.deleting or
+        self.recent_only.setChecked(s.recent_only)
+        self.recent_only.setEnabled(not (s.busy or s.queued or listening or self.deleting))
+        self.compress_button.setEnabled(s.ready and not (self.applying_engine or s.busy or listening or self.deleting or
             (s.parent_id and (not s.sandboxed or getattr(self.parent_session(s),"busy",True)))))
         self.context_choice.setVisible(not s.parent_id)
-        percent = min(100, round(100*s.used/s.limit)) if s.used and s.limit else 0
+        used = s.recent_used if s.recent_only else s.used
+        estimated = s.estimated and not s.recent_only
+        percent = min(100, round(100*used/s.limit)) if used and s.limit else 0
         self.context_bar.setValue(percent)
         level = "high" if percent >= 85 else "medium" if percent >= 65 else "low"
         if self.context_bar.property("level") != level:
             self.context_bar.setProperty("level", level)
             self.context_bar.style().polish(self.context_bar)
-        reading = "Waiting for token count" if s.ready else "New session"
+        reading = "Waiting for usage" if s.ready else "New session"
         if s.limit:
             reading = f"{s.limit:,} tokens"
-        if s.used and s.limit:
-            reading = f"{'~' if s.estimated else ''}{s.used:,} / {s.limit:,}   {percent}%"
-        self.context_label.setText("Compressing context..." if s.compressing else reading)
-        tip = ("Estimated after compression" if s.estimated else "Last model request plus generated tokens")
+        if used and s.limit:
+            reading = f"{'~' if estimated else ''}{used:,} / {s.limit:,}   {percent}%"
+        self.context_label.setText("Compressing..." if s.compressing else reading)
+        tip = ("Estimated after compression" if estimated else "Last request with this setting plus generated tokens")
         for widget in (self.context_bar, self.context_label):
             widget.setToolTip(f"{s.name}   /   {tip}. Full chat history is retained.")
 
@@ -1222,7 +1370,7 @@ class Studio(QWidget):
         s.announced.clear()
         self.render()
         self.dispatch(s, "compact", resume=True, folder=s.folder, sandboxed=s.sandboxed,
-                      parentId=s.parent_id,context=self.roster.contexts.get(s.model),vram=self.vram,
+                      parentId=s.parent_id,**self.model_budget(s),profile=True,
                       mode=s.mode, model=s.model)
 
     def sandbox_path(self, s):
@@ -1293,6 +1441,7 @@ class Studio(QWidget):
                         self.memory.discard(child.id)
                         discard(self.history_dir.parent,child.id)
                         child.sandboxed = False
+                        child.shared_frames.clear()
                         child.outcome = "Archived"
                         self.save(child)
                 self.memory.discard(s.id)
@@ -1301,6 +1450,7 @@ class Studio(QWidget):
                 self.footer.setText(f"Could not remove sandbox. {exc}")
                 return
             s.sandboxed = False
+            s.shared_frames.clear()
             if s.parent_id:
                 s.outcome = "Archived"
             self.add(s, "Studio", "Child task ended. Sandbox removed." if s.parent_id else
@@ -1363,11 +1513,12 @@ class Studio(QWidget):
             self.run(s, prompt, attachments=attachments)
 
     def run(self, s, prompt, assignment=False, attachments=()):
+        s.reviewing = False
         s.busy = True
         s.turn += 1
         s.performance = Turn(s.turn,s.mode,s.voice_input)
         s.voice_input = None
-        s.sentences = Sentences() if s.mode=="chat" and s.agent not in self.roster.muted else None
+        s.sentences = Sentences() if s.agent not in self.roster.muted else None
         s.announced.clear()
         if not assignment:
             self.add(s, "You", prompt)
@@ -1387,10 +1538,10 @@ class Studio(QWidget):
             self.footer.setText(f"Continuing without memory. {exc}")
         s.learn_turn = learn
         self.dispatch(s, "run", resume=s.ready, folder=s.folder, prompt=prompt, sandboxed=s.sandboxed,
-                      memory=notes, learn=learn, pending=pending, **self.tool_options(s),
-                      parentId=s.parent_id, context=self.roster.contexts.get(s.model), vram=self.vram, used=s.used,
+                      memory=notes, skills=self.agent_skills(s), learn=learn, pending=pending, **self.tool_options(s),
+                      parentId=s.parent_id, **self.model_budget(s), assignment=assignment,
                       mode=s.mode, model=s.model, attachments=attachments, profile=True,
-                      streamSpeech=s.sentences is not None)
+                      streamText=True, streamSpeech=s.sentences is not None, recentOnly=s.recent_only)
 
     def delegate(self,parent,msg):
         if parent.stopping:
@@ -1500,6 +1651,7 @@ class Studio(QWidget):
                     return
                 s.discard_on_stop = True
             s.stopping = True
+            self.clear_preview(s)
             self.discard_stream(s)
             self.stop_batch(s)
             self.clear_cues(s)
@@ -1514,9 +1666,46 @@ class Studio(QWidget):
         self.respond(s, token, approve)
         self.render()
 
+    def tool_payload(self,s,tool,args):
+        if KINDS.get(tool)=="capture":
+            frames = share_window(self,s,tool)
+            if not frames:
+                return None
+            stored = [image.scaled(1600,1600,Qt.KeepAspectRatio,Qt.SmoothTransformation)
+                      if max(image.width(),image.height())>1600 else image for image in frames]
+            payload = dict(frames=[picture("capture.png",image)["image"].split(",",1)[1] for image in stored],
+                           dimensions=[[im.width(),im.height()] for im in stored])
+            s.shared_frames = (s.shared_frames+stored)[-2:]
+            return payload
+        if tool=="compare_screenshots" and not args.get("path"):
+            return compare(*s.shared_frames) if len(s.shared_frames)==2 else {"error":"Share two captures first."}
+        if tool=="memory_search":
+            if not self.memory.setting("enabled"):
+                return {"error":"Memory is disabled."}
+            sharing = self.memory.setting("sharing")
+            return {"notes":[dict(scope=n["scope"],text=n["text"][:600])
+                             for n in self.memory.list(s,args["query"])
+                             if n["scope"]!="Project" or sharing][:6]}
+        return {}
+
     def respond(self, s, token, approve, automatic=False):
-        req = s.requests.pop(token)
+        req = s.requests[token]
         tool = req["tool"]
+        payload = {}
+        if approve and tool in EXTRA:
+            settings = self.tool_settings(s)
+            approve = (tool_enabled(tool,settings) and not (automatic and tool in MANUAL)
+                       and (tool not in HOST or tool_enabled("run_commands",settings)))
+            if approve:
+                try:
+                    payload = self.tool_payload(s,tool,req["input"])
+                    approve = payload is not None
+                except (OSError,ValueError,sqlite3.Error,RuntimeError) as exc:
+                    approve = False
+                    self.footer.setText(str(exc))
+            if s.requests.get(token) is not req or not s.busy or s.stopping:
+                return
+        s.requests.pop(token)
         if approve and tool=="delete_children":
             targets = self.deletion_targets(s,req)
             approve = bool(not automatic and not self.deleting and not self.file_job and targets and
@@ -1535,7 +1724,7 @@ class Studio(QWidget):
             self.child_deletion = (s,token,targets)
             self.start_deletion([c.id for c in targets])
             return
-        self.dispatch(s, "answer", token=token, approve=approve)
+        self.dispatch(s, "answer", token=token, approve=approve,**({"payload":payload} if approve and payload else {}))
 
     def detach(self):
         s = self.active
@@ -1659,15 +1848,47 @@ class Studio(QWidget):
             return
         if not s or msg.get("turn") != s.turn or not s.busy:
             return
+        if kind=="queue":
+            s.waiting_model = msg["waiting"]
+            if not s.waiting_model and s.performance and s.performance.number==s.turn:
+                values = s.performance.values
+                values["Queue wait"] = values.get("Queue wait",0)+msg["ms"]
+            self.render()
+            return
         if kind=="first_text":
             if s.performance and s.performance.number==s.turn:
                 s.performance.values["First text"] = msg["ms"]
                 self.performance.show_turn(self.active.performance)
             return
         if kind=="delta":
-            if s.sentences and not s.stopping and s.silenced_turn!=s.turn and s.agent not in self.roster.muted:
-                self.queue_report(s,s.sentences.feed(msg["text"]))
+            if s.stopping:
+                return
+            old_status = s.status
+            if s.preview_step!=msg.get("step"):
+                if s.preview and s.sentences:
+                    # Each model call has its own prefix, even on a retry without tools.
+                    s.sentences = Sentences()
+                self.clear_preview(s)
+                s.preview_step = msg.get("step")
+            s.preview += msg["text"]
+            # A Markdown fence can straddle streamed chunks.
+            if "`" in msg["text"]:
+                s.coding = bool(s.preview.count("```") % 2)
+            if s.status != old_status:
+                self.render()
+            self.show_preview(s,msg["text"])
+            self.speak_delta(s,msg["text"])
             return
+        if kind in ("approval","activity","delegate") and s.preview and s.sentences:
+            # A preamble must not keep the player open during approval, or
+            # consume the beginning of the next model response.
+            s.sentences = Sentences()
+            self.audio = deque(line for line in self.audio if (line.sid,line.turn)!=(s.id,s.turn))
+            line = self.current_line
+            if line and (line.sid,line.turn)==(s.id,s.turn):
+                self.speech.seal()
+        if kind in ("approval","activity","delegate","final","error","cancelled","compacted"):
+            self.clear_preview(s)
         if kind == "delegate":
             self.delegate(s,msg)
         elif kind == "ready":
@@ -1678,7 +1899,11 @@ class Studio(QWidget):
             s.limit = msg.get("limit")
             self.save(s)
         elif kind == "usage":
-            s.used, s.limit, s.estimated = msg["used"], msg["limit"], False
+            s.limit = msg["limit"]
+            if s.recent_only:
+                s.recent_used = msg["used"]
+            else:
+                s.used, s.estimated = msg["used"], False
         elif kind == "compression":
             s.compressing = msg["phase"] == "started"
             if s.compressing:
@@ -1691,19 +1916,20 @@ class Studio(QWidget):
             self.maybe_approve(s, msg["token"])
             if msg["token"] in s.requests:
                 tool = msg["tool"]
-                action = APPROVALS.get(tool, "use a tool")
+                action = APPROVALS.get(tool, "use "+EXTRA.get(tool,"a tool"))
                 self.queue_cue(s, "approval", tool, f"Agent {s.agent} needs approval to {action}.")
         elif kind == "sources":
             if not s.stopping:
                 links = "\n".join(f"{row['title']}  {row['url']}" for row in msg["links"])
                 self.add(s, "Web results", links)
         elif kind == "activity":
+            s.reviewing = True
             s.running_tools = max(0, s.running_tools-1)
             pending = s.pending_actions.pop(msg.get("token"),None)
             if pending:
                 index,tool,approval = pending
                 title = (TOOLS.get(tool,tool)+" failed" if msg.get("failed")
-                         else COMPLETED.get(tool,tool))
+                         else COMPLETED.get(tool,EXTRA.get(tool,tool)))
                 s.messages[index][1] = f"{title}   /   {approval}"
                 if s is self.active:
                     bar = self.log.verticalScrollBar()
@@ -1724,6 +1950,7 @@ class Studio(QWidget):
         elif kind == "notice":
             self.add(s, "Studio", msg["text"])
         elif kind in ("final", "error", "cancelled", "compacted"):
+            s.waiting_model = False
             if s.performance and s.performance.number==s.turn:
                 s.performance.mark("Turn complete")
             if kind!="final":
@@ -2052,7 +2279,7 @@ if __name__ == "__main__":
             QMessageBox.information(None, TITLE, "Voice Studio is already starting or open.")
             sys.exit(0)
         # Relaunching the shortcut can also recover a stopped local service.
-        service = Ollama()
+        service = Ollama(settings_path=DATA/"engine.json")
         service.finished.connect(lambda *_: app.quit())
         service.check()
         sys.exit(app.exec_())

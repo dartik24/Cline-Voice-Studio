@@ -127,6 +127,42 @@ class SDK(unittest.TestCase):
         self.send(a,turn=2,prompt="list offered tools",mode="act")
         self.assertIn("editor",json.loads(self.take("final",a)["text"]))
 
+    def test_recent_turns_filter_only_the_outgoing_request_in_all_modes(self):
+        a = uuid.uuid4().hex
+        for turn in range(1,5):
+            self.send(a,turn=turn,prompt=f"recent marker {turn}")
+            if turn==1:
+                self.take("ready",a)
+            self.take("final",a)
+        for turn,mode in enumerate(("chat","plan","act"),5):
+            self.send(a,turn=turn,prompt=f"recent probe {turn}",mode=mode,recentOnly=True,
+                      resume=True,used=27000,memory="recall-marker",streamSpeech=False)
+            result = json.loads(self.take("final",a)["text"])
+            self.assertEqual(result["tags"],[str(i) for i in range(turn-3,turn+1)])
+            self.assertTrue(result["memory"])
+            self.assertEqual(result["tools"],mode!="chat")
+        self.stop(self.proc)
+        self.start()
+        self.send(a,turn=8,prompt="recent probe 8",resume=True,sandboxed=True)
+        self.take("ready",a)
+        self.assertEqual(json.loads(self.take("final",a)["text"])["tags"],list("12345678"))
+
+    def test_recent_turns_keep_complete_tool_exchanges(self):
+        a = uuid.uuid4().hex
+        for turn in range(1,5):
+            self.send(a,turn=turn,prompt="request a read" if turn==2 else f"recent marker {turn}",
+                      recentOnly=True)
+            if turn==1:
+                self.take("ready",a)
+            if turn==2:
+                req = self.take("approval",a)
+                self.send(a,"answer",turn=turn,token=req["token"],approve=False)
+            self.take("final",a)
+        for turn,count in ((5,1),(6,0)):
+            self.send(a,turn=turn,prompt=f"recent probe {turn}",recentOnly=True)
+            result = json.loads(self.take("final",a)["text"])
+            self.assertEqual((result["calls"],result["results"]),(count,count))
+
     def test_worker_ignores_malformed_lines(self):
         self.proc.stdin.write('null\n[]\n"hello"\n42\n{\n{}\n')
         a = uuid.uuid4().hex
@@ -250,13 +286,112 @@ class SDK(unittest.TestCase):
                 self.send(a,"answer",turn=turn,token=req["token"],approve=False)
             self.assertNotIn("marker",self.take("final",a)["text"])
 
+    def test_skill_loading_is_per_turn_approved_and_tool_free_in_chat(self):
+        a = uuid.uuid4().hex
+        skill = dict(name="review",description="Review-marker",instructions="Detailed-marker",mode="demand")
+        self.send(a,mode="plan",skills=[skill],prompt="skill probe load")
+        self.take("ready",a)
+        req = self.take("approval",a)
+        self.assertEqual((req["tool"],req["input"]),("load_skill",{"name":"review"}))
+        self.send(a,"answer",token=req["token"],approve=True)
+        self.assertFalse(self.take("activity",a)["failed"])
+        self.assertTrue(json.loads(self.take("final",a)["text"])["instructions"])
+        for turn,(skills,disabled,expected) in enumerate([
+                ([skill],[],(True,False,True)),([],[],(False,False,False)),
+                ([skill],["load_skill"],(False,False,False)),
+                ([dict(skill,mode="always")],[],(False,True,False))],2):
+            self.send(a,mode="plan",turn=turn,skills=skills,prompt="skill probe",disabled=disabled)
+            data = json.loads(self.take("final",a)["text"])
+            self.assertEqual((data["listed"],data["instructions"],data["loader"]),expected)
+        for prefix,expected in [("",False),("/review ",True)]:
+            b = uuid.uuid4().hex
+            self.send(b,mode="chat",skills=[skill],prompt=prefix+"skill probe",streamSpeech=False)
+            self.take("ready",b)
+            data = json.loads(self.take("final",b)["text"])
+            self.assertEqual(data["instructions"],expected)
+            self.assertFalse(data["loader"])
+
+    def test_parent_cannot_bypass_load_skill_approval_in_assignment(self):
+        a,parent = uuid.uuid4().hex,uuid.uuid4().hex
+        self.send(parent,delegate=True)
+        self.take("ready",parent)
+        self.take("final",parent)
+        skill = dict(name="review",description="Review-marker",instructions="Detailed-marker",mode="demand")
+        self.send(a,skills=[skill],parentId=parent,assignment=True,prompt="/review skill probe")
+        self.take("ready",a)
+        data = json.loads(self.take("final",a)["text"])
+        self.assertFalse(data["instructions"])
+        self.assertTrue(data["loader"])
+
+    def test_expanded_tools_are_opt_in_and_follow_mode_and_shell_permissions(self):
+        extras = ["project_map","run_tests","calculator","capture_window","rollback","search_papers"]
+        a = uuid.uuid4().hex
+        self.send(a,prompt="list offered tools",extras=extras)
+        self.take("ready",a)
+        offered = set(json.loads(self.take("final",a)["text"]))
+        self.assertEqual(offered.intersection(extras),set(extras)-{"run_tests"})
+        self.send(a,turn=2,prompt="list offered tools",mode="plan",extras=extras,allowShell=True,disabled=["calculator"])
+        offered = set(json.loads(self.take("final",a)["text"]))
+        self.assertEqual(offered.intersection(extras),{"project_map","capture_window","search_papers"})
+        self.send(a,turn=3,prompt="list offered tools",extras=extras,allowShell=True)
+        self.assertIn("run_tests",json.loads(self.take("final",a)["text"]))
+
+    def test_new_tools_execute_only_after_approval(self):
+        a = uuid.uuid4().hex
+        (self.base/"example.py").write_text("def research_probe(): pass")
+        for turn,(name,args,marker) in enumerate([
+                ("project_map",{},"research_probe"),("calculator",{"expression":"7*8"},"56"),
+                ("checkpoint",{},"checkpoint"),("rollback",{},"restored"),
+                ("context_inspector",{},"window")],1):
+            self.send(a,turn=turn,extras=[name],prompt="probe document "+json.dumps(dict(name=name,arguments=args)))
+            if turn==1:
+                copy = Path(self.take("ready",a)["sandbox"])
+            req = self.take("approval",a)
+            self.assertEqual(req["tool"],name)
+            if name=="rollback":
+                (copy/"example.py").write_text("changed")
+            self.send(a,"answer",turn=turn,token=req["token"],approve=True)
+            event = self.take("activity",a)
+            reply = self.take("final",a)["text"]
+            self.assertFalse(event["failed"],reply)
+            self.assertIn(marker,reply)
+        self.assertIn("research_probe",(copy/"example.py").read_text())
+
+    def test_tool_consultation_uses_only_the_approved_question(self):
+        a = uuid.uuid4().hex
+        self.send(a,model="gemma4:12b",prompt="consult agent",extras=["agent_consult"],
+                  peers=[{"agent":2,"model":"small-test"}],memory="private-marker")
+        self.take("ready",a)
+        req = self.take("approval",a)
+        self.send(a,"answer",token=req["token"],approve=True)
+        event = self.take("activity",a)
+        reply = self.take("final",a)["text"]
+        self.assertFalse(event["failed"],reply)
+        self.assertIn("independent recommendation",reply)
+
+    def test_capture_reaches_only_the_approved_vision_turn(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+        for model,count in [("vision-test","1"),("text-test","0")]:
+            a = uuid.uuid4().hex
+            self.send(a,model=model,extras=["capture_window"],prompt="inspect shared frame")
+            self.take("ready",a)
+            req = self.take("approval",a)
+            self.send(a,"answer",token=req["token"],approve=True,payload=dict(frames=[png],dimensions=[[1,1]]))
+            self.assertFalse(self.take("activity",a)["failed"])
+            self.assertEqual(self.take("final",a)["text"],count)
+            self.send(a,model=model,extras=["capture_window"],turn=2,prompt="count shared frames")
+            self.assertEqual(self.take("final",a)["text"],"0")
+
     def test_discovered_tools_match_the_model_request(self):
         a = uuid.uuid4().hex
         self.send(a, prompt="list offered tools",allowShell=True,delegate=True)
         self.take("ready", a)
         names = json.loads(self.take("final",a)["text"])
         catalog = self.online.get("tools", {})
-        self.assertEqual(sorted(set(catalog)-{"delete_children"}), names)
+        optional = {key for key,value in catalog.items() if value.get("optional")}
+        self.assertIn("project_map",optional)
+        self.assertEqual(sorted(set(catalog)-optional-{"delete_children","load_skill"}), names)
+        self.assertIn("load_skill",catalog)
         self.assertIn("delete_children",catalog)
         self.assertIn("read_files", names)
         self.assertIn("web_search", names)
@@ -324,6 +459,32 @@ class SDK(unittest.TestCase):
         self.assertFalse((copy/"outside.py").exists())
         self.assertFalse((project/"vendor").exists())
         self.assertFalse((copy/".venv").exists())
+
+    def test_single_python_command_waits_for_approval_then_runs_once(self):
+        a = uuid.uuid4().hex
+        command = 'python -c "print(681 * 79)"'
+        prompt = "probe document "+json.dumps(dict(name="run_commands",arguments=dict(commands=command)))
+        self.send(a,prompt=prompt,model="qwen-test",allowShell=True)
+        self.take("ready",a)
+        req = self.take("approval",a)
+        self.assertEqual(req["tool"],"run_commands")
+        self.assertEqual(req["input"],{"commands":[command]})
+        self.send(a,"answer",token=req["token"],approve=True)
+        self.take("command",a)
+        events = [self.inbox.get(timeout=12) for _ in range(2)]
+        self.assertEqual({e["type"] for e in events},{"activity","command"},events)
+        self.assertFalse(next(e for e in events if e["type"]=="activity")["failed"],events)
+        self.assertEqual(self.take("final",a)["text"].count(str(681*79)),1)
+
+    def test_invalid_single_commands_still_fail_closed(self):
+        a = uuid.uuid4().hex
+        for turn,args in enumerate([{"commands":"dir","cwd":"elsewhere"},{"commands":"  "},
+                                    {"commands":["dir",42]}],1):
+            prompt = "probe document "+json.dumps(dict(name="run_commands",arguments=args))
+            self.send(a,prompt=prompt,turn=turn,allowShell=True)
+            if turn==1:
+                self.take("ready",a)
+            self.assertIn("commands field",self.take("final",a)["text"])
 
     def test_sandbox_lock_revokes_waiting_shell_even_with_late_approval(self):
         a = uuid.uuid4().hex
@@ -401,13 +562,144 @@ class SDK(unittest.TestCase):
 
     def test_context_policy_applies_to_ollama_and_meter(self):
         for model,override,vram,expected in [
-                ("gemma4:12b",0,16380,65536), ("gemma4:12b",0,8192,16384),
+                ("gemma4:12b",0,16380,32768), ("gemma4:12b",0,8192,16384),
                 ("gemma4:12b",131072,16380,131072), ("large",0,16380,16384),
                 ("limited",65536,16380,12288)]:
             a = uuid.uuid4().hex
             self.send(a, model=model, context=override, vram=vram, prompt="window probe")
             self.assertEqual(self.take("ready",a)["limit"],expected)
             self.assertEqual(self.take("final",a)["text"],str(expected))
+
+    def test_adaptive_windows_consider_input_pressure_and_residency(self):
+        for model,mode,free,chars,expected in [
+                ("gemma4:12b","chat",14000,0,8192),
+                ("gemma4:12b","act",14000,0,32768),
+                ("gemma4:12b","plan",14000,83000,65536),
+                ("gemma4:12b","act",1500,0,16384),
+                ("gemma4:12b","plan",1500,0,16384),
+                ("resident","chat",1500,0,32768)]:
+            with self.subTest(model=model,mode=mode,free=free,chars=chars):
+                a = uuid.uuid4().hex
+                self.send(a,model=model,mode=mode,vram=16380,freeVram=free,modelBytes=7*2**30,
+                          prompt="window probe",memory="x"*chars,streamSpeech=False)
+                self.assertEqual(self.take("ready",a)["limit"],expected)
+                self.assertEqual(self.take("final",a)["text"],str(expected))
+
+    def test_chat_lightens_prompt_and_switches_back_without_losing_history(self):
+        a = uuid.uuid4().hex
+        def probe(turn,mode,prompt="prompt probe"):
+            self.send(a,model="gemma4:12b",mode=mode,turn=turn,prompt=prompt,vram=16380,
+                      streamSpeech=False,resume=turn>1)
+            if turn==1:
+                self.take("ready",a)
+            return self.take("final",a)["text"]
+        probe(1,"chat","retained marker")
+        chat = json.loads(probe(2,"chat"))
+        act = json.loads(probe(3,"act"))
+        back = json.loads(probe(4,"chat"))
+        self.assertTrue(chat["prior"] and act["prior"] and back["prior"])
+        self.assertEqual((chat["tools"],back["tools"]),(0,0))
+        self.assertGreater(act["tools"],0)
+        self.assertGreater(chat["size"],0)
+        self.assertLess(max(chat["size"],back["size"]),act["size"]//2)
+        self.assertEqual([x["window"] for x in (chat,act,back)],[8192,32768,32768])
+
+    def test_foreground_gets_slot_before_background_memory(self):
+        a,b = uuid.uuid4().hex,uuid.uuid4().hex
+        self.send(a,prompt="hold inference")
+        self.take("ready",a)
+        self.take("generating")
+        self.send(a,"summarize",exchange={"request":"measure memory","answer":"done"})
+        self.send(b)
+        self.take("ready",b)
+        self.take("final",a)
+        self.take("final",b)
+        self.take("memory_started")
+        self.assertIn("text",self.take("summary",a))
+
+    def test_deleted_chat_drops_queued_memory_before_inference(self):
+        a,b = uuid.uuid4().hex,uuid.uuid4().hex
+        self.send(a)
+        self.take("ready",a)
+        self.take("final",a)
+        self.send(b,prompt="hold inference")
+        self.take("ready",b)
+        self.take("generating")
+        self.send(a,"summarize",exchange={"request":"measure memory","answer":"done"})
+        self.send(a,"delete")
+        self.take("deleted",a)
+        self.take("final",b)
+        self.send(b,turn=2)
+        self.take("final",b)
+
+    def test_cancel_queued_inference_releases_next_turn(self):
+        a,b = uuid.uuid4().hex,uuid.uuid4().hex
+        self.send(a,prompt="hold inference")
+        self.take("ready",a)
+        self.take("generating")
+        self.send(b,profile=True,prompt="hold inference")
+        self.take("ready",b)
+        self.assertTrue(self.take("queue",b)["waiting"])
+        self.send(b,"cancel")
+        self.take("cancelled",b)
+        self.take("final",a)
+        self.send(b,turn=2)
+        self.take("final",b)
+
+    def test_sdk_automatic_compaction_waits_for_foreground_inference(self):
+        a,b = uuid.uuid4().hex,uuid.uuid4().hex
+        for turn in range(1,4):
+            self.send(b,turn=turn,model="small-test",mode="chat",streamSpeech=False,
+                      prompt="Study the sample carefully. "*150)
+            if turn==1:
+                self.take("ready",b)
+            self.take("final",b)
+        self.send(a,prompt="hold inference")
+        self.take("ready",a)
+        self.take("generating")
+        self.send(b,turn=4,model="small-test",mode="chat",streamSpeech=False,profile=True,
+                  prompt="Study the sample carefully. "*150)
+        self.assertEqual(self.take("compression",b)["phase"],"started")
+        self.assertTrue(self.take("queue",b)["waiting"])
+        # The SDK can finish flushing A's transcript after B gets its slot.
+        events = []
+        while len(events)<5:
+            event = self.inbox.get(timeout=12)
+            if event["type"]!="usage":
+                events.append((event["id"],event["type"],event.get("phase")))
+        self.assertCountEqual(events,[(a,"final",None),(b,"queue",None),(b,"compression","completed"),
+                                      (b,"first_text",None),(b,"final",None)])
+
+    def test_auto_does_not_recompress_the_same_file_on_short_followups(self):
+        a = uuid.uuid4().hex
+        (self.base/"example.txt").write_text("some code sample here.\n"*980)
+        phases = []
+        for turn in range(1,9):
+            self.send(a,turn=turn,model="gemma4:12b",mode="act",resume=turn>1,
+                      vram=16380,freeVram=775,modelBytes=8021618941,used=4500 if turn>1 else 0,
+                      prompt="request a read" if turn==2 else "What is the current status?")
+            while True:
+                event = self.inbox.get(timeout=12)
+                if event["type"]=="approval":
+                    self.send(a,"answer",turn=turn,token=event["token"],approve=True)
+                elif event["type"]=="activity":
+                    self.assertFalse(event["failed"])
+                elif event["type"]=="compression":
+                    phases.append(event["phase"])
+                elif event["type"]=="final":
+                    break
+                else:
+                    self.assertIn(event["type"],["ready","usage"],event)
+        self.assertEqual(phases,["started","completed"])
+
+    def test_public_text_can_stream_in_every_mode_with_speech_disabled(self):
+        for mode in ["act","plan","chat"]:
+            a = uuid.uuid4().hex
+            self.send(a,prompt="visual stream test",mode=mode,streamText=True,streamSpeech=False)
+            self.take("ready",a)
+            self.assertEqual(self.take("delta",a)["text"],"First sentence. More")
+            self.assertEqual(self.take("delta",a)["text"]," words.")
+            self.assertEqual(self.take("final",a)["text"],"First sentence. More words.")
 
     def test_early_compression_before_next_turn(self):
         a = uuid.uuid4().hex
@@ -420,6 +712,22 @@ class SDK(unittest.TestCase):
         self.assertEqual(self.take("compression",a)["phase"],"started")
         self.assertEqual(self.take("compression",a)["phase"],"completed")
         self.assertIn("Compressed context found",self.take("final",a)["text"])
+
+    def test_unchanged_early_compression_does_not_retry_on_each_short_turn(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="hi")
+        self.take("ready",a)
+        self.take("final",a)
+        self.send(a,turn=2,resume=True,used=26300,prompt="ok")
+        self.assertEqual(self.take("compression",a)["phase"],"started")
+        self.assertEqual(self.take("compression",a)["phase"],"unchanged")
+        self.take("final",a)
+        for turn in (3,4):
+            self.send(a,turn=turn,resume=True,used=26300+turn*20,prompt="ok")
+            self.take("final",a)
+        self.send(a,"compact",turn=5,resume=True)
+        self.assertEqual(self.take("compression",a)["phase"],"started")
+        self.take("compacted",a)
 
     def test_delegation_is_opt_in_and_cancel_releases_the_parent(self):
         a = uuid.uuid4().hex

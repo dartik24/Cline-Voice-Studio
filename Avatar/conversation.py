@@ -223,5 +223,20 @@ def load_whisper():
 
 
 def decode(samples):
-    segments, _ = load_whisper().transcribe(samples, language="en", vad_filter=True, beam_size=3)
-    return "".join(s.text for s in segments).strip()
+    model = load_whisper()
+    # Leave at least a second of padding. Set this on every call because some
+    # faster-whisper versions keep the last window on the feature extractor.
+    window = min(30, max(5, (len(samples)+15999)//16000 + 1))
+
+    def transcribe(seconds):
+        segments, _ = model.transcribe(samples, language="en", vad_filter=True,
+                                       beam_size=3, chunk_length=seconds)
+        return "".join(s.text for s in segments).strip()
+
+    try:
+        return transcribe(window)
+    except (ValueError, RuntimeError):
+        if window == 30:
+            raise
+        # Older encoders may require the full input shape.
+        return transcribe(30)

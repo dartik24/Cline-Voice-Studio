@@ -62,32 +62,57 @@ def speech_text(text):
     return " ".join(lines)
 
 
+# Keep the raw offsets of speakable boundaries. Never split inside a block,
+# even if its closing tag or fence arrives several model tokens later.
+_RICH = re.compile(
+    r"<(think|thinking|reasoning|pre)\b[^>]*>.*?(?:</\1>|$)"
+    r"|(\x60{3,}|~{3,}).*?(?:\2|$)"
+    r"|<[^>]*(?:>|$)|\[[^\]]*(?:\](?:\((?:[^()]|\([^()]*\))*(?:\)|$))?|$)"
+    r"|(?:https?://|www\.)[^\s<>]+",re.I|re.S)
+_TITLE = re.compile(r"\b(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof|vs|e\.g|i\.e)\.$")
+
+
 class Sentences:
-    """Queue complete prose once. Leave rich text and ambiguous endings for final cleanup."""
+    """Send a short opening phrase, then longer phrases while playback runs."""
     def __init__(self):
         self.buffer = ""
-        self.prefix = ""
-        self.hold = False
+        self.consumed = ""
 
-    def feed(self, delta):
-        if self.hold:
-            return ""
+    def feed(self, delta, *, paused=False):
         self.buffer += delta
-        if len(self.buffer)>4096 or re.search(r"[\x60~<>\[\]|]|https?://|www\.", self.buffer, re.I):
-            self.hold = True
+        if (not paused and not re.search(r"\s",delta)) or len(self.buffer)>32768:
             return ""
-        # Require following whitespace. Keep decimals and common titles together.
-        cuts = [m.end() for m in re.finditer(r"[.?!。！？](?=\s)",self.buffer)
-                if not re.search(r"\b(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof|vs|e\.g|i\.e)\.$",self.buffer[:m.end()])]
+        # Leave encoded tags for the final normalizer rather than cutting
+        # through an escaped reasoning or preformatted block.
+        if re.search(r"&(?:lt|#0*60|#x0*3c);",self.buffer,re.I):
+            return ""
+        visible = _RICH.sub(lambda m:"_"*len(m[0]),self.buffer)
+        if paused and not re.search(r"\d\.$",visible):
+            visible += " "
+        cuts = [m.end() for m in re.finditer(r"[.!?\u3002\uff01\uff1f](?=\s)",visible)
+                if not _TITLE.search(visible[:m.end()])]
+        if not cuts:
+            # Avoid waiting for a long sentence to finish. Require a word
+            # boundary so that subword tokens and numbers stay together.
+            words = [m for m in re.finditer(r"\S+(?=\s)",visible) if m[0].strip("_")]
+            pauses = [m.end() for m in words[2:] if m[0][-1] in ",;:"]
+            if pauses:
+                cuts = pauses
+            elif len(words)>=(10 if self.consumed else 5) and not visible.endswith((".",",")):
+                last = words[-1]
+                if not _TITLE.search(last[0]):
+                    cuts.append(last.end())
         if not cuts:
             return ""
         end = cuts[-1]
         part = speech_text(self.buffer[:end])
-        self.buffer = self.buffer[end:].lstrip()
-        self.prefix = (self.prefix+" "+part).strip()
+        self.consumed += self.buffer[:end]
+        self.buffer = self.buffer[end:]
         return part
 
     def finish(self, final):
+        if final.startswith(self.consumed):
+            return speech_text(final[len(self.consumed):])
         cleaned = speech_text(final)
-        # A retry may rewrite the answer. Do not replay an uncertain prefix.
-        return cleaned[len(self.prefix):].strip() if cleaned.startswith(self.prefix) else ""
+        prefix = speech_text(self.consumed)
+        return cleaned[len(prefix):].strip(" ,") if cleaned.startswith(prefix) else ""

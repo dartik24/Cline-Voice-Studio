@@ -762,6 +762,32 @@ class Desktop(unittest.TestCase):
             self.wait(lambda: not b.busy)
             self.assertEqual(b.messages[-1],["Cline","Memory matches 0"])
 
+    def test_gpu_budget_and_queue_wait_belong_to_the_right_chat(self):
+        w = self.win
+        a,b = w.sessions
+        w.update_gpu(16380,5460)
+        w.ollama = Mock(sizes={a.model:7890000000})
+        w.run(a,"question")
+        msg = w.runtime.messages[-1]
+        self.assertEqual((msg["vram"],msg["freeVram"],msg["modelBytes"]),(16380,5460,7890000000))
+        self.assertFalse(msg["assignment"])
+        self.reply(a,"queue",waiting=True)
+        self.assertEqual(a.status,"Waiting for model")
+        self.assertFalse(a.thinking)
+        self.assertTrue(w.cancel_button.isEnabled())
+        self.reply(a,"queue",waiting=False,ms=500)
+        self.assertTrue(a.thinking)
+        self.reply(a,"queue",waiting=True)
+        self.reply(a,"queue",waiting=False,ms=76)
+        self.reply(a,"final",text="Done.")
+        self.assertIn("576 ms",w.performance.details.text())
+        self.choose(1)
+        self.assertNotIn("576 ms",w.performance.details.text())
+        w.run(b,"cancel")
+        self.reply(b,"queue",waiting=True)
+        self.reply(b,"cancelled")
+        self.assertNotEqual(b.status,"Waiting for model")
+
     def test_context_meter_tracks_only_the_active_chat(self):
         w = self.win
         a, b = w.sessions
@@ -915,6 +941,85 @@ class Desktop(unittest.TestCase):
         w.speech.say.assert_called_with("Second report.")
         self.assertEqual(w.orb.speaker, 1)
 
+    def test_recent_turns_per_chat_and_full_meter_restore(self):
+        w = self.win
+        a,b = w.sessions
+        w.run(a,"first")
+        self.assertFalse(w.runtime.messages[-1]["recentOnly"])
+        self.reply(a,"ready",limit=32768)
+        self.reply(a,"usage",used=21000,limit=32768)
+        self.reply(a,"final",text="first")
+        w.recent_only.click()
+        self.assertNotIn("21,000",w.context_label.text())
+        self.assertTrue(studio.Session.load(w.history_dir/(a.id+".json")).recent_only)
+        self.choose(1)
+        self.assertFalse(w.recent_only.isChecked())
+        self.choose(0)
+        self.assertTrue(w.recent_only.isChecked())
+        w.run(a,"second")
+        self.assertTrue(w.runtime.messages[-1]["recentOnly"])
+        self.assertFalse(w.recent_only.isEnabled())
+        self.reply(a,"usage",used=3200,limit=32768)
+        self.reply(a,"final",text="second")
+        self.assertIn("3,200",w.context_label.text())
+        w.recent_only.click()
+        self.assertIn("21,000",w.context_label.text())
+
+    def test_live_text_types_in_chat_log_without_becoming_history(self):
+        w = self.win
+        a,b = w.sessions
+        w.roster.muted.add(a.agent)
+        w.run(a,"test")
+        self.assertTrue(w.runtime.messages[-1]["streamText"])
+        self.reply(a,"delta",text="Something appears as the model writes")
+        self.assertIn("S",w.log.toPlainText())
+        self.assertNotIn("model writes",w.log.toPlainText())
+        self.wait(lambda:"model writes" in w.log.toPlainText())
+        self.reply(a,"delta",text=" <b>now</b>.")
+        self.wait(lambda:"<b>now</b>." in w.log.toPlainText())
+        self.assertEqual(a.messages,[["You","test"]])
+        w.redraw_log(keep_position=True)
+        self.assertEqual(w.log.toPlainText().count("Something appears"),1)
+        self.choose(1)
+        self.assertNotIn("Something appears",w.log.toPlainText())
+        self.reply(a,"delta",text=" More detail.")
+        self.choose(0)
+        self.assertIn("More detail.",w.log.toPlainText())
+        self.reply(a,"final",text="Something appears as the model writes. Final version.")
+        self.assertEqual(w.log.toPlainText().count("Something appears"),1)
+        self.assertNotIn("More detail.",w.log.toPlainText())
+        self.assertIn("Final version.",w.log.toPlainText())
+        w.speech.say.assert_not_called()
+
+    def test_live_text_clears_on_tool_step_cancellation_and_error(self):
+        w = self.win
+        a = w.active
+        w.run(a,"task")
+        self.reply(a,"delta",text="Tentative response")
+        self.wait(lambda:"Tentative response" in w.log.toPlainText())
+        self.reply(a,"approval",token="pending",tool="read_files",input={})
+        self.assertNotIn("Tentative response",w.log.toPlainText())
+        self.reply(a,"cancelled")
+        w.run(a,"retry")
+        self.reply(a,"delta",text="Partial response")
+        self.reply(a,"error",text="Worker error")
+        QTest.qWait(160)
+        self.assertNotIn("Partial response",w.log.toPlainText())
+        self.assertIn("Worker error",w.log.toPlainText())
+
+    def test_chat_can_speak_first_clause_before_sentence_ends(self):
+        w = self.win
+        s = w.active
+        w.mode.setCurrentText("Chat")
+        w.run(s,"explain")
+        self.reply(s,"delta",text="The total was around 100,000 items,")
+        w.speech.say.assert_not_called()
+        self.reply(s,"delta",text=" which took")
+        self.assertIn("100,000 items",w.log.toPlainText())
+        w.speech.say.assert_called_once_with("The total was around 100,000 items",stream=True)
+        self.reply(s,"final",text="The total was around 100,000 items, which took an hour.")
+        w.speech.append.assert_called_once_with("which took an hour.")
+
     def test_chat_early_speech_is_not_replayed_and_timing_is_per_turn(self):
         w = self.win
         a,b = w.sessions
@@ -953,10 +1058,80 @@ class Desktop(unittest.TestCase):
         self.assertEqual(w.speech.say.call_count,1)
         self.assertFalse(w.audio)
         self.assertIn("More details.",s.messages[-1][1])
-        w.mode.setCurrentText("Act")
-        w.run(s,"task")
-        self.reply(s,"delta",text="Tentative. Never speak this.")
-        self.assertEqual(w.speech.say.call_count,1)
+
+    def test_every_mode_speaks_while_text_is_arriving(self):
+        w = self.win
+        s = w.active
+        for mode in ("Act","Plan","Chat"):
+            with self.subTest(mode=mode):
+                w.mode.setCurrentText(mode)
+                w.run(s,"explain")
+                for chunk in ("Here"," is"," how"," the"," new"," inter"):
+                    self.reply(s,"delta",step=1,text=chunk)
+                self.assertTrue(s.busy)
+                self.assertIn("Here is how the new",w.log.toPlainText())
+                w.speech.say.assert_called_once_with("Here is how the new",stream=True)
+                self.reply(s,"delta",step=1,text="face works. More")
+                w.speech.append.assert_called_once_with("interface works.")
+                self.reply(s,"final",text="Here is how the new interface works. More details.")
+                self.assertEqual([c.args[0] for c in w.speech.append.call_args_list],
+                                 ["interface works.","More details."])
+                w.speech.seal.assert_called_once()
+                w.speech.finished.emit(True)
+                for mock in (w.speech.say,w.speech.append,w.speech.seal):
+                    mock.reset_mock()
+
+    def test_paused_sdk_starts_speaking_the_visible_sentence(self):
+        w = self.win
+        s = w.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.run(s,"pause after sentence")
+            self.wait(lambda:w.speech.say.called or not s.busy)
+            self.assertTrue(s.busy)
+            self.assertEqual(s.preview,"First sentence.")
+            self.assertIn("First sentence.",w.log.toPlainText())
+            w.speech.say.assert_called_once_with("First sentence.",stream=True)
+            self.wait(lambda:not s.busy)
+            w.speech.append.assert_called_once_with("More words.")
+            w.speech.seal.assert_called_once()
+
+    def test_spoken_preamble_releases_player_before_approval_and_final_reply(self):
+        w = self.win
+        s = w.active
+        w.run(s,"check")
+        self.reply(s,"delta",step=1,text="I will check. Partial")
+        w.speech.say.assert_called_once_with("I will check.",stream=True)
+        self.reply(s,"approval",token="one",tool="read_files",input={})
+        w.speech.seal.assert_called_once()
+        w.speech.finished.emit(True)
+        w.speech.cue.assert_called_once()
+        w.speech.finished.emit(True)
+        w.respond(s,"one",True)
+        self.reply(s,"delta",step=2,text="Checks passed. The")
+        w.speech.say.assert_called_with("Checks passed.",stream=True)
+        self.reply(s,"final",text="Checks passed. The file exists.")
+        w.speech.append.assert_called_once_with("The file exists.")
+
+    def test_stream_restarts_after_rich_text_and_never_reads_private_blocks(self):
+        reader = studio.Sentences()
+        pieces = ["<thi","nk>Private planning. Never speak this</think> ",
+                  "First answer. " + chr(96)*3 + "py\nsecret", " code.\n"+chr(96)*3+"\n",
+                  "Read [this link](https://example.org). Then"]
+        early = [reader.feed(piece) for piece in pieces]
+        self.assertEqual(" ".join(filter(None,early)),"First answer. Read this link.")
+        self.assertEqual(reader.finish("".join(pieces)+" more."),"Then more.")
+
+    def test_stream_step_change_does_not_lose_or_repeat_final(self):
+        w = self.win
+        s = w.active
+        w.run(s,"check")
+        self.reply(s,"delta",step=1,text="Checking now. Partial")
+        self.reply(s,"delta",step=2,text="All clear. Next")
+        self.reply(s,"final",text="All clear. Next steps.")
+        self.assertEqual(w.speech.say.call_args.args,("Checking now.",))
+        self.assertEqual([c.args[0] for c in w.speech.append.call_args_list],["All clear.","Next steps."])
 
     def test_streams_queue_behind_other_agents_and_skip_code(self):
         w = self.win
@@ -1056,6 +1231,24 @@ class Desktop(unittest.TestCase):
         self.assertEqual(w.runtime.messages[-1]["prompt"], "spoken follow-up")
         w.speech.say.assert_called_with("Next report.")
 
+    def test_qwen_python_requires_approval_in_act(self):
+        w,s = self.win,self.win.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        s.model = "qwen-test"
+        command = 'python -c "print(42)"'
+        prompt = "probe document "+json.dumps(dict(name="run_commands",arguments=dict(commands=command)))
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(s,{"run_commands":"ask"})
+            w.run(s,prompt)
+            self.wait(lambda:s.requests or not s.busy)
+            self.assertEqual(s.status,"Needs approval")
+            self.assertEqual(json.loads(w.preview.toPlainText()),{"commands":[command]})
+            self.assertIsNone(s.command)
+            w.answer(False)
+            self.wait(lambda:not s.busy)
+            self.assertIn("rejected",s.messages[-1][1].lower())
+
     def test_shell_auto_approval_confirmation(self):
         tool = "run_commands"
         session = self.win.active
@@ -1144,6 +1337,144 @@ class Desktop(unittest.TestCase):
         self.assertEqual(roster.tools[2]["sandbox_command"],"off")
         roster.save()
         self.assertEqual(studio.Roster(path,[]).tools,roster.tools)
+
+    def test_skills_menu_import_scope_restart_and_removal(self):
+        w = self.win
+        a,b = w.sessions
+        folder = self.base/"review"
+        folder.mkdir()
+        source = folder/"SKILL.md"
+        source.write_text("---\nname: review\ndescription: >\n  Check the code\nallowed-tools: run_commands\n---\nReview carefully.",encoding="utf8")
+        panel = studio.SkillsDialog(w,a,w.roster.skills)
+        panel.import_path(folder)
+        self.assertEqual(panel.agent_mode.currentText(),"On demand")
+        panel.global_mode.setCurrentText("Always")
+        panel.instructions.setPlainText("Check every change.")
+        panel.accept()
+        with patch.object(studio,"SkillsDialog",return_value=panel),patch.object(panel,"exec_",return_value=1):
+            w.skills_button.click()
+        self.assertEqual(w.skills_button.text(),"Skills   1")
+        self.assertIn("Review carefully.",source.read_text(encoding="utf8"))
+        self.close_window()
+        self.win = w = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
+        a,b = w.sessions
+        w.run(a,"test")
+        msg = w.runtime.messages[-1]
+        self.assertFalse(msg["allowShell"])
+        self.assertEqual(msg["skills"],[dict(name="review",description="Check the code",
+                                              instructions="Check every change.",mode="demand")])
+        self.assertEqual(w.agent_skills(b)[0]["mode"],"always")
+        child = studio.Session(agent=3)
+        child.parent_id = a.id
+        self.assertEqual(w.agent_skills(child),msg["skills"])
+        self.reply(a,"final",text="OK")
+        w.remove_agent(a)
+        self.assertEqual(w.agent_skills(studio.Session(agent=a.agent))[0]["mode"],"always")
+
+    def test_skills_create_filter_cancel_and_delete(self):
+        w = self.win
+        panel = studio.SkillsDialog(w,w.active,{})
+        panel.create()
+        panel.name.setText("writer")
+        panel.description.setText("Write plain English")
+        panel.instructions.setPlainText("Use short sentences.")
+        panel.search.setText("missing")
+        self.assertTrue(panel.listing.item(0).isHidden())
+        panel.search.clear()
+        panel.accept()
+        self.assertEqual(panel.library["writer"]["agents"],{"1":"demand"})
+        edit = studio.SkillsDialog(w,w.active,panel.library)
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+            edit.remove()
+        edit.accept()
+        self.assertEqual(edit.library,{})
+        self.assertIn("writer",panel.library)
+
+    def test_skills_reject_invalid_import_and_duplicates(self):
+        w = self.win
+        panel = studio.SkillsDialog(w,w.active,{})
+        path = self.base/"SKILL.md"
+        with patch.object(studio.QMessageBox,"warning") as warning:
+            for data in ("no header","---\nname: ../outside\ndescription: Test\n---\nReview",
+                         "---\nname: valid\ndescription: Test\n---\n","x"*131073):
+                path.write_text(data,encoding="utf8")
+                panel.import_path(path)
+            self.assertEqual(warning.call_count,4)
+            self.assertEqual(panel.listing.count(),0)
+            path.write_text("---\nname: valid\ndescription: Test\n---\nReview",encoding="utf8")
+            panel.import_path(path)
+            panel.import_path(path)
+            panel.accept()
+            self.assertEqual(warning.call_count,5)
+            self.assertFalse(panel.result())
+            self.assertEqual(w.roster.skills,{})
+
+    def test_execution_needs_separate_confirmation_and_global_access(self):
+        w = self.win
+        s = w.active
+        w.set_tools(s,{"run_tests":"auto","run_commands":"auto"})
+        w.run(s,"tests")
+        self.reply(s,"approval",tool="run_tests",token="host",input={})
+        self.assertIn("host",s.requests)
+        self.assertIn("tests",w.speech.cue.call_args.args[0])
+        w.set_tools(s,{"run_tests":"auto","run_commands":"off"})
+        self.assertFalse(s.requests)
+        self.assertFalse(w.runtime.messages[-1]["approve"])
+
+    def test_tool_memory_search_respects_scope_and_use_memory(self):
+        w = self.win
+        a,b = w.sessions
+        w.memory.put(a,"Project","Project topic light.")
+        w.memory.put(a,"Agent","Agent topic blue.")
+        w.memory.put(b,"Agent","Private topic other.")
+        w.memory.configure(sharing=False)
+        payload = w.tool_payload(a,"memory_search",{"query":"topic"})
+        self.assertEqual(payload["notes"],[dict(scope="Agent",text="Agent topic blue.")])
+        w.memory.configure(enabled=False)
+        self.assertNotIn("notes",w.tool_payload(a,"memory_search",{"query":"topic"}))
+
+    def test_capture_always_prompts_and_only_shares_reviewed_frames(self):
+        from PyQt5.QtGui import QImage
+        w = self.win
+        s = w.active
+        w.set_tools(s,{"capture_window":"auto","compare_screenshots":"auto"})
+        w.run(s,"compare")
+        for i,color in enumerate([0xffff0000,0xff00ff00]):
+            image = QImage(10,10,QImage.Format_RGB32)
+            image.fill(color)
+            self.reply(s,"approval",token=str(i),tool="capture_window",input={})
+            self.assertIn(str(i),s.requests)
+            with patch.object(studio,"share_window",return_value=[image]):
+                w.answer(True)
+            message = w.runtime.messages[-1]
+            self.assertTrue(message["approve"])
+            self.assertTrue(message["payload"]["frames"][0].startswith("iVBOR"))
+            self.assertNotIn("iVBOR",str(s.messages))
+        self.reply(s,"approval",token="cmp",tool="compare_screenshots",input={})
+        self.assertEqual(w.runtime.messages[-1]["payload"]["changed_pixels"],100)
+        self.reply(s,"approval",token="cancel",tool="capture_window",input={})
+        with patch.object(studio,"share_window",return_value=[]):
+            w.answer(True)
+        self.assertFalse(w.runtime.messages[-1]["approve"])
+        self.assertNotIn("payload",w.runtime.messages[-1])
+
+    def test_tool_search_and_categories_preserve_hidden_settings(self):
+        w = self.win
+        catalog = {name:dict(description=name) for name in studio.TOOLS}
+        dialog = studio.AgentTools(w,w.active,catalog,{},set())
+        dialog.rows["editor"].enabled.setChecked(False)
+        dialog.search.setText("screen")
+        self.assertTrue(dialog.rows["editor"].enabled.isHidden())
+        self.assertFalse(dialog.rows["compare_screenshots"].enabled.isHidden())
+        dialog.search.clear()
+        dialog.category.setCurrentText("Research")
+        self.assertTrue(dialog.rows["editor"].enabled.isHidden())
+        self.assertFalse(dialog.rows["search_papers"].enabled.isHidden())
+        dialog.toggle_all(True)
+        self.assertFalse(dialog.rows["run_commands"].enabled.isChecked())
+        self.assertTrue(dialog.rows["search_papers"].enabled.isChecked())
+        self.assertEqual(dialog.choices()[0]["editor"],"off")
+        self.assertLessEqual(dialog.minimumSizeHint().height(),700)
 
     def test_agent_tool_panel_and_restart(self):
         w = self.win
@@ -1462,6 +1793,70 @@ class Desktop(unittest.TestCase):
         self.assertEqual(studio.speech_text("### Hello!\n\nNo changes."), "Hello! No changes.")
         self.assertEqual(studio.speech_text("### *** / \\ ~~~"), "")
         self.assertEqual(studio.speech_text("It is -5.2 degrees."), "It is minus 5.2 degrees.")
+
+    def test_action_status_tracks_tools_results_and_streaming(self):
+        w,s = self.win,self.win.active
+        w.run(s,"investigate")
+        for tool,label in (("web_search","Searching the web"),("editor","Coding"),
+                           ("sandbox_command","Running command"),("read_files","Reading files")):
+            self.reply(s,"approval",token=tool,tool=tool,input={})
+            self.assertEqual(w.status.text(),"Needs approval")
+            w.answer(True)
+            self.assertEqual(w.status.text(),label)
+            self.reply(s,"activity",token=tool,tool=tool,failed=False)
+            self.assertEqual(w.status.text(),"Reviewing results")
+        self.reply(s,"delta",step=2,text="Here is an example.\n``")
+        self.assertEqual(w.status.text(),"Writing reply")
+        self.reply(s,"delta",step=2,text="`python\nprint(42)")
+        self.assertEqual(w.status.text(),"Coding")
+        self.reply(s,"delta",step=2,text="\n```\nDone.")
+        self.assertEqual(w.status.text(),"Writing reply")
+        self.reply(s,"final",text="Done.")
+        self.assertEqual(w.status.text(),"Ready")
+        w.run(s,"continue")
+        self.assertEqual(w.status.text(),"Thinking")
+
+    def test_tool_labels_cover_the_catalog(self):
+        from actions import LIVE
+        self.assertFalse(set(studio.TOOLS)-LIVE.keys())
+
+    def test_engine_menu_saves_without_mutating_external_server(self):
+        from engine_menu import EngineDialog
+        w = self.win
+        w.run(w.active,"still working")
+        dialog = EngineDialog(w)
+        self.assertFalse(dialog.apply_button.isEnabled())
+        dialog.cache.setCurrentIndex(dialog.cache.findData("q8_0"))
+        self.assertEqual(dialog.flash.currentData(),"1")
+        with patch("startup.subprocess.Popen") as launch:
+            dialog.save(False)
+            launch.assert_not_called()
+        again = EngineDialog(w)
+        self.assertEqual(again.cache.currentData(),"q8_0")
+        again.flash.setCurrentIndex(again.flash.findData("0"))
+        self.assertEqual(again.cache.currentData(),"f16")
+        again.reset()
+        again.save(False)
+        self.assertEqual(json.loads((self.base/"engine.json").read_text()),{})
+
+    def test_settings_restart_requires_confirmation_and_blocks_input_until_ready(self):
+        from engine_menu import EngineDialog
+        w = self.win
+        w.ollama.server = Mock()
+        w.ollama.server.poll.return_value = None
+        dialog = EngineDialog(w)
+        with patch.object(w.ollama,"reconnect") as reconnect:
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No):
+                dialog.save(True)
+            reconnect.assert_not_called()
+            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+                dialog.save(True)
+            reconnect.assert_called_once()
+        self.assertFalse(w.send_button.isEnabled())
+        self.assertFalse(w.talk_button.isEnabled())
+        w.models_loaded([w.active.model],"")
+        self.assertTrue(w.send_button.isEnabled())
+        self.assertTrue(w.talk_button.isEnabled())
 
     def test_thinking_follows_pending_model_and_tools(self):
         w = self.win

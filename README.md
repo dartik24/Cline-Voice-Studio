@@ -1,10 +1,10 @@
 # Cline Voice Studio
 
-Cline Voice Studio is a native Windows app for giving coding tasks to Cline agents by voice or keyboard. You can attach a design or a document, ask a parent agent to split up the work, and review each agent's changes before merging them into your project.
+Cline Voice Studio is a native Windows app for working with Cline agents by voice or keyboard. Ask a question, share a window for a UI review, or delegate a coding task. Each chat works in a private copy of your folder so you can review changes before merging them.
 
-Whisper transcribes speech, Ollama serves the selected model, the Cline SDK handles tool calls, and Piper reads replies aloud. Each animated shape represents a separate conversation and workspace. You can listen to one agent while typing to another.
+Whisper transcribes your speech, Ollama runs the selected model, the Cline SDK handles tools, and Piper reads replies aloud. Text and speech can start together as the model responds. You can listen to one agent while typing to another.
 
-[Install on Windows](#install-on-windows) | [First task](#try-a-first-task) | [Delegate work](#work-with-child-agents) | [Controls](#voice-controls) | [Studio guide](docs/studio.md) | [Troubleshooting](#troubleshooting)
+[Install](#install-on-windows) | [Update](#updating-an-existing-checkout) | [First task](#try-a-first-task) | [Tools](#tools-and-skills) | [Ollama settings](docs/studio.md#ollama-startup) | [Controls](#voice-controls) | [Troubleshooting](#troubleshooting)
 
 ![Studio showing a parent, two children and a delegation approval with shared filenames](docs/studio.png)
 
@@ -13,7 +13,9 @@ Whisper transcribes speech, Ollama serves the selected model, the Cline SDK hand
 > [!IMPORTANT]
 > **Merge before closing.** Each chat works in a private copy. Use **To parent...** for child edits, then **Merge...** on the parent to apply selected files to your project. Confirming exit deletes all unmerged work and temporary child chats.
 
-For local use, choose an installed Ollama model and leave web tools off. Approved searches send queries to DuckDuckGo. [Web fetches](docs/studio.md#web-search) are limited to public HTTP and HTTPS destinations. Review URLs for private information before approving. **Global commands** starts disabled. Enabling it lets approved shell commands access files outside the working copy with your Windows permissions. [Review the command settings](docs/studio.md#sandbox-and-global-commands).
+**For local use**, select a locally installed model on a local Ollama server. Leave online tools and **Global commands** disabled. Web search sends queries to DuckDuckGo, paper searches and DOI lookups contact Crossref, and [web fetches](docs/studio.md#web-search) contact approved public destinations. Review queries, URLs and screenshot previews for private information before sharing.
+
+**The working copy protects your edits.** It does not isolate processes from Windows. [Global commands](docs/studio.md#sandbox-and-global-commands) starts disabled. If enabled, approved commands can access other files and the network with your Windows permissions.
 
 ## Install on Windows
 
@@ -144,9 +146,24 @@ Studio honors `OLLAMA_HOST` for model discovery and chat. To use another local p
 
 **Act** can edit files and run commands. The first task copies the selected folder to a [private sandbox](docs/studio.md#private-sandboxes). Use **New session** for a fresh copy. Enabled tools start with manual approval. Review each request before enabling [automatic approvals](docs/studio.md#tool-approvals).
 
+## Tools and skills
+
+Select an agent and open **Tools and approvals**. The searchable catalog contains 13 core tools and [66 optional tools](docs/tool-library.md). Optional tools start disabled. Enable the ones you need, check **In effect**, click **Save**, then send a new message. Select **All categories** and clear the search box to see the full list.
+
+| Try this | Tools to enable | Example request |
+| --- | --- | --- |
+| Understand a repository | **Project map**, **Find references** | “Find where the app loads its settings and show me which files use them.” |
+| Review a UI | **Capture window**, **Compare screenshots** | “Capture this window. After I change the layout, compare the next capture with the first.” |
+| Check a paper | **Search local documents**, **Compare papers** | “Compare the methods in these two PDFs and point out what changed.” |
+| Test a trusted Python project | **Global commands**, **Run Python tests** | “Run the unittest suite and summarize the failures.” |
+
+For window captures, choose a window and review each preview before sharing. A vision model can describe the image. A text model can use pixel comparison. Python test and profiling tools require separate approval each time.
+
+Use **Skills** to create reusable instructions or import a local `SKILL.md`. Choose **On demand** to load a skill when needed or **Always** to include it each turn. Skills follow the agent's existing tool permissions. [See a skill example](docs/studio.md#skills).
+
 ## Work with child agents
 
-Use **+ Agent** for independent tasks that can run concurrently. For one coordinated task, a parent can reuse up to three children. Children work one at a time in their own copies and report back to the parent.
+Use **+ Agent** for independent tasks that can run concurrently. Agents share one model generation slot. A new user message goes ahead of queued background work, and tools can run while another agent generates a reply. For one coordinated task, a parent can reuse up to three children. Children work one at a time in their own copies and report back to the parent.
 
 1. Select the parent, choose **Act** and open **Tools and approvals**. Enable **Delegate tasks**, leave it on **Ask first** and click **Save**.
 2. Click **Attach** to add a brief, then ask “Have one child compare the code with the attached brief and another check test coverage. Summarize the gaps.”
@@ -160,15 +177,20 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Action | Control |
 | --- | --- |
 | Talk or cancel recording | Press **Space** with an empty message box, or click the center shape. |
-| Hear replies sooner | Choose **Chat** from the Act / Plan menu and enable **Read replies**. Chat disables agent tools and can start speaking before the answer is complete. Switch back to Plan or Act to use tools. |
+| Follow a reply live | All three modes show incoming text with a pulsing cursor, even with speech off. The final reply replaces the preview and is saved once. |
+| Hear replies while they appear | Enable **Read replies** for the agent. Chat, Plan and Act start speaking short phrases while the model continues writing. A provider that returns a single block can only be read after it arrives. |
+| Speed up long chats | Check **Recent turns** beside the context meter in any mode. Studio sends the current request and up to three previous exchanges. Uncheck it when you need older instructions or attachments. |
 | Check response time | Expand **Performance** below the avatar for the selected conversation's [latest timings](docs/studio.md#performance). |
 | Send a typed message | **Enter** sends. **Shift+Enter** adds a line. |
 | Attach documents or images | Click **Attach**, drop files into the message box or paste a screenshot. Documents are sent as text. Images require a vision model. [See formats and limits](docs/studio.md#chat-attachments). |
 | Switch agents | Click an orbiting shape. Hover to see its status. |
 | Create another agent | Click **+ Agent**, select its shape and choose a working folder. |
 | Delegate work | In **Act**, enable **Delegate tasks** on the parent. [Assign, reuse or remove children](docs/studio.md#delegating-work). |
-| Choose a context window | Before starting a chat, select **Auto** or **8K** through **128K** beside **Context**. Studio remembers your choice for each model. |
+| Choose a context window | Before starting a chat, select **Auto** to adapt to the task, input size and GPU budget, or choose a fixed **8K** through **128K**. Studio remembers your choice for each model. |
 | Choose tools and approvals | Select an agent and open **Tools and approvals** to change global, agent and chat settings. [See the panel](docs/studio.md#agent-tools). |
+| Tune Ollama startup | Open **Settings** next to **Memory** to choose KV cache precision, Flash Attention, memory and loading options for all agents. [See when settings apply](docs/studio.md#ollama-startup). |
+| Inspect a game or application | In **Tools and approvals**, choose **Visual inspection**, enable **Capture window** and **Compare screenshots**, then save. You choose the window and review each capture before sharing. [Browse all 66 optional tools](docs/tool-library.md). |
+| Load skills | Click **Skills** next to **Tools and approvals**. Create instructions or import a local `SKILL.md`, then choose **On demand** or **Always**. [See an example](docs/studio.md#skills). |
 | Inspect an action | Click the triangle beside a command, edit or other tool action in the chat. [See an example](docs/studio.md#inspecting-actions). |
 | Limit local commands | Enable **Sandbox commands** and leave **Global commands** disabled. [Web lookups are separate](docs/studio.md#sandbox-and-global-commands). |
 | Read documents | Ask about a PDF, DOCX, PPTX, XLSX, CSV or TSV in the working copy. [See examples and limits](docs/studio.md#reading-documents). |
@@ -181,7 +203,7 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Interrupt a spoken report | Start recording and speak. Typing or switching agents leaves the report playing. |
 | Disable speech for one agent | Select it and clear **Read replies**. **Stop audio** clears playback for all agents. |
 
-Two light trails indicate thinking. An amber ring means an agent needs approval. See the [Studio guide](docs/studio.md) for parallel tasks, approvals, search and chat history.
+The [activity label](docs/studio.md#agent-activity) follows each agent through actions such as **Thinking**, **Coding**, **Searching the web**, **Running command** and **Writing reply**. Hover over an orbiting agent to check its progress. An amber ring means it needs approval.
 
 ## Shared memory
 
@@ -197,7 +219,10 @@ Open **Memory** to manage local notes. With automatic learning enabled, the sele
 | Setup reports an incompatible `.venv` | Verify Python 3.11 x64 and run setup in a fresh clone. Keep existing environments intact. |
 | The model list is empty | Run `ollama list`. If the service is unavailable, open Ollama and check `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Reopen Studio after downloading a model. |
 | Studio says SDK stopped | Run `Get-Content "$env:LOCALAPPDATA\ClineVoiceStudio\worker.log" -Tail 60` in PowerShell. Review diagnostic text for private information before sharing. |
-| The agent replies but cannot use tools | Choose a tool-capable model. Start a **New session** to change the model or folder for an existing conversation. |
+| The agent replies but cannot use tools | Choose a tool-capable model. **Chat** has no tools. **Plan** limits actions to inspection and searches. In **Act**, check the selected agent's enabled tools and send a new request. |
+| Qwen says it cannot run Python | Use **Act** on an independent or parent agent. For trusted code, enable **Global commands** and keep **Ask first**. Studio accepts single commands and lists. Review each command before approving. **Sandbox commands** alone cannot execute Python. |
+| Ollama settings seem unchanged | **Save** applies when Studio next starts Ollama. A running server keeps its current settings. See [how to restart or reconnect](docs/studio.md#ollama-startup). |
+| Responses slow down in long chats | Expand [Performance](docs/studio.md#performance) to compare queue wait, first text and first audio. Try **Recent turns** if older instructions and attachments are unnecessary. |
 | Send is disabled after attaching a file | Wait for extraction or the vision check. Read the message below the input. Click the filename to remove an unreadable file or an unsupported image. |
 | A child cannot find an attached file by path | Ask about the shared content by filename. To let a child edit a file, put it in the parent's working copy before creating that child. |
 | Voice input fails | Check the default recording device and desktop microphone permission. If Whisper stopped, press **Talk** and record again. Typed chat and spoken replies remain available. If Studio reports that it could not load `small.en`, close Studio and run `.\Setup.cmd` as the same Windows user. |

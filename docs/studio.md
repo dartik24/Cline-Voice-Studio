@@ -6,13 +6,45 @@
 
 1. Studio checks `http://127.0.0.1:11434/api/tags` by default. Set `OLLAMA_HOST` before launch to choose a different server for model discovery, chat and context management. Studio can start Ollama automatically on a local HTTP loopback address. Start remote servers and HTTPS proxies separately. A remote endpoint receives model inputs and disables automatic exchange summaries. Studio waits for the model list before enabling Send. Ollama stays available after Studio closes. Saved chats retain their model.
 2. On a fresh setup, Agent 01 starts in the existing `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change the folder or model after a conversation starts.
-3. **Chat** disables all agent tools and can speak while the model is writing. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
+3. All modes can speak while the model is writing. **Chat** disables all agent tools. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
 4. Press **Space** with an empty composer, or click the center shape and pause after speaking. A second press cancels recording. Speech sends automatically when the input is empty. With an existing draft, the transcript is appended for review. **Enter** sends and **Shift+Enter** adds a line.
 5. Hover over a small numbered shape to see its agent and status. Click it to bring that agent to the center. All shapes use the same animated 3D geometry. Two glowing trails circle a thinking agent. A single moving dot indicates tool use, and an amber ring indicates an approval request. **+ Agent** takes the lowest unused number starting at 01. Reusing a number creates a fresh agent with default audio settings. Agents keep their own drafts, chat and approval requests. Switching is locked during recording and transcription to avoid sending to the wrong agent.
 6. **Interrupt** stops the current turn and sends your correction after the turn stops. **Cancel task** stops work without a follow-up. **Proceed while running** asks the SDK to detach a foreground command when supported. Cancellation cannot undo changes already made.
 7. **Recent sessions** shows the agent number and color for each chat. Click a chat to open it on its own agent. Wait for that agent to finish before opening an older chat on it. Studio restores the most recent conversation per agent at startup without starting a new task. Older records without agent IDs are labeled **Legacy** and each gets a separate shape. Their original identities are unknown. Studio stores chat and SDK state locally in `%LOCALAPPDATA%\ClineVoiceStudio`. History can contain sensitive prompts and tool output. Opening a conversation does not replay old audio.
 
-Independent agents can work concurrently. Ollama may queue generations depending on memory and its parallel request settings. Studio leaves those settings unchanged. A parent runs its children sequentially. Closing Studio stops active agents.
+Independent agents can work concurrently. Studio runs one model request at a time. Waiting for approval, using a tool or waiting for child reports frees the model for other agents. A parent runs its children sequentially. Closing Studio stops active agents.
+
+### Agent activity
+
+The status beside the agent name follows the current action. Hover over a smaller shape to see another agent's status. **Thinking** appears while waiting for the model to produce a reply or request a tool. During a tool call, the label describes the operation, such as **Searching the web**, **Reading files**, **Coding**, **Running command** or **Running tests**. Afterward it shows **Reviewing results** until the next action or reply. Streaming text shows **Writing reply**, with **Coding** inside a fenced code block. These labels use local events and do not request a separate model summary.
+
+### Ollama startup
+
+Open **Settings** beside **Memory**. The options apply to all agents and other apps using the same Ollama server. Studio stores your choices in `%LOCALAPPDATA%\ClineVoiceStudio\engine.json`. **Inherit** keeps your environment or Ollama defaults. **Reset** selects Inherit for every row. Save to keep that change.
+
+![Example startup settings with Q8 cache precision and Flash Attention enabled](ollama-settings.png)
+
+- **Save** stores choices for the next time Studio starts a local server. Restarting Studio alone can reuse a server that is still running.
+- **Save and restart** appears when this instance of Studio launched Ollama. Wait until agents and background summaries finish. Confirming the restart unloads models and can interrupt other applications using that server.
+- **Save and connect** checks for a server first. To apply the settings, quit the Ollama tray app or stop your separately launched server before clicking. If a server is still running, Studio reconnects without changing it. Remote servers and HTTPS endpoints are managed separately.
+
+| Setting | How to choose |
+| --- | --- |
+| KV cache precision | F16 preserves precision. Try Q8_0 to roughly halve cache memory or Q4_0 for about a quarter of the F16 cache size. Lower precision can affect answer quality, especially in long chats. These ratios refer to the cache alone. [Ollama cache guidance](https://docs.ollama.com/faq#how-can-i-set-the-quantization-type-for-the-kv-cache) |
+| Flash Attention | Studio switches this on for Q8_0 and Q4_0. Turning it off selects F16. Actual support depends on the model and backend. |
+| Keep model loaded | Longer intervals can reduce delays between turns while holding memory. Choose **Unload after use** to free memory sooner. |
+| Parallel requests | Controls Ollama's per-model capacity. Studio still schedules one inference at a time. |
+| Loaded models per GPU | Limit how many models Ollama can keep loaded together. |
+| Reserve per GPU | Ask Ollama to leave room for other GPU workloads. |
+| Model load timeout | Increase the allowed stall time for slow model loads. |
+
+The **Weights** line reports the installed model's quantization when available. Choose a different installed tag in the **Ollama** picker to change model weights. The context selector remains per model. Studio does not download or convert models when saving startup settings.
+
+### Model scheduling
+
+**Waiting for model** means another request has the slot. You can cancel a waiting task. Studio gives the next slot to a new user message, then to an agent continuing after a tool, then to delegated work, then to context compression. Requests at the same priority run in arrival order. A response already in progress can finish. An urgent message to a different agent does not interrupt it.
+
+Automatic memory summaries wait for active turns to finish. If a new turn starts while Studio is summarizing, Studio cancels that summary request and retries it when idle. A long task or pending approval can delay memory updates. Closing Studio discards unfinished summaries. The scheduler applies to this Studio instance. Other apps can use Ollama independently.
 
 ## Chat attachments
 
@@ -89,13 +121,25 @@ Studio rejects unrecognized tool arguments and rechecks file targets when each o
 
 ## Context usage
 
-The bar shows the selected chat's latest input and output token count against the window Studio requests from Ollama. The count updates after model requests. Amber and red indicate higher usage.
+The bar shows the latest input and output token count for the selected chat and context setting. The count updates after model requests. Amber and red indicate higher usage.
 
-Before the first message, choose **Auto** or a limit from **8K** to **128K**. Studio saves the choice for that model. Auto respects an explicit Ollama model context setting. Otherwise it estimates a window using model size and NVIDIA GPU capacity. On a 16 GiB GPU, the standard `gemma4:12b` defaults to 64K, while models above 16 billion parameters generally start at 16K. Studio caps requests at the model's reported maximum. Children use at most 16K. Missing hardware or model details can make the estimate less accurate. These are starting points, not measured performance limits.
+For faster follow-ups in a long chat, check **Recent turns** beside the meter. Studio sends the current request and up to three previous exchanges, including their tool calls and results. It keeps the transcript and working history. Uncheck it before relying on an older instruction, decision or attachment. Memory, files shared with children, tool permissions and the model's configured window are unchanged. This setting starts off and is saved per chat across **Chat**, **Plan** and **Act**.
+
+Before the first message, choose **Auto** or a fixed limit from **8K** to **128K**. Studio saves the choice per model. A fixed size takes precedence over the model's own `num_ctx`. Auto respects an explicit `num_ctx`. The reported model maximum and the 16K child limit still apply.
+
+Without a fixed size, **Auto** targets 8K for short Chat requests. Plan and Act start at 16K or 32K to leave space for tool descriptions and results, subject to the model and child limits. Longer prompts, attachments and growing conversations can raise the target up to 64K. Studio estimates capacity when opening the session from available NVIDIA memory, model size and the model's attention dimensions when reported. These estimates cannot guarantee that a model fits.
+
+When GPU memory is tight, Studio can compress older exchanges. Auto reserves space for the current request and its attachments, up to the model and automatic limits. A large upload can therefore cause more CPU use.
+
+Studio can reuse a larger window already loaded entirely on the GPU. A live session can grow its window but keeps it for shorter follow-ups to avoid repeated Ollama reloads. Changing modes preserves the conversation and sandbox. The model settings in Ollama stay unchanged.
 
 When `nvidia-smi` is available the sidebar shows free and total memory on the first GPU every 30 seconds. The reading turns amber below 1.5 GiB free. If replies slow down, check `ollama ps` for CPU offloading and try a smaller window in a new chat. Studio leaves global Ollama settings unchanged.
 
-When the last token count reaches 80% of the window, Studio attempts compression before the next message. Cline also manages compression during a turn. You can click **Compress** while that agent is idle. Studio reports progress on screen and gives a short voice cue when **Read replies** is on. The local model summarizes working context and may omit details. The full transcript remains visible. A tilde marks the estimate after compression until the next measured request. If compression cannot reduce the context, Studio keeps the existing context.
+With **Recent turns** off, Studio checks for compression before the next message when the last full request reaches 80% of the window. If compression saves no space, Studio waits through two short follow-ups before trying again. A substantial increase in usage or a window change can trigger an earlier retry.
+
+Cline also checks context during a turn. Studio skips automatic summaries when there is little completed work to summarize. A large file read can still fill the meter while the model uses it. Once that exchange finishes, the file output can be folded into a summary. Overflow recovery stays active.
+
+Click **Compress** while the agent is idle to bypass the retry delay. Manual compression applies to the full working context even with **Recent turns** on. Studio reports progress on screen and gives a short voice cue when **Read replies** is on. The local model summarizes working context and may omit details. The full transcript remains visible. A tilde marks the estimate after compression until the next measured request.
 
 ## Persistent memory
 
@@ -157,9 +201,37 @@ Review the entire URL, including query parameters, before approving. A public si
 
 Select an agent's shape and open **Tools and approvals** in the top row. The count shows enabled tools for this agent. Hover over a tool for its source and description.
 
-![Tools and approvals with Delegate tasks enabled, Ask first selected and Global commands disabled](tools.png)
+Search by name or use the category filter. **Enable shown** and **Disable shown** affect the filtered rows. Check **In effect** and click **Save**. Newly enabled tools become available on the next turn. The [optional tool guide](tool-library.md) includes examples, requirements and limits for all eight categories.
 
-This example enables delegation. New agents start with **Delegate tasks** and **Global commands** disabled. Children inherit tool restrictions from the parent and cannot delegate or run global commands. To change a child's permissions, open the parent's panel.
+![Tools and approvals filtered to visual inspection, showing window capture and screenshot comparison](tools.png)
+
+New agents start with the optional tools, **Delegate tasks** and **Global commands** disabled. Children inherit tool restrictions from the parent and cannot delegate or run global commands. To change a child's permissions, open the parent's panel.
+
+## Skills
+
+Select an agent and click **Skills** beside **Tools and approvals**. Choose **+ Create** to write instructions, or **Import** to select a UTF-8 Markdown file or a folder containing `SKILL.md`. The library starts empty. Try saving this example as `SKILL.md` and importing it.
+
+```markdown
+---
+name: code-review
+description: Review a code change for bugs and missing tests.
+---
+Start with the most important finding. Explain what could go wrong and
+give a short example. Include file names and line numbers when available.
+If you find no problems, say what you checked and what remains untested.
+```
+
+Review the text and click **Save**. New skills start **On demand** for the selected agent and **Off** for everyone else. **All agents** sets the global default. **This agent** overrides it across chats until you choose **Use global**. Changes apply to future turns. Search by name or description to edit an existing skill. **Delete skill** removes the library copy for everyone after you save.
+
+| Setting | What the model receives |
+| --- | --- |
+| Off | Studio omits the skill, including when a message mentions its name. |
+| On demand | Plan and Act see the name and description when the **Load skill** tool is enabled. The model can request the instructions for the current turn. Set **Ask first** or **Auto-approve** for this tool under **Tools and approvals**. |
+| Always | Studio includes the instructions with every request in Chat, Plan and Act. This uses more context for long skills. |
+
+To select an enabled skill yourself, start a message with `/code-review Check the attached changes`. This loads the instructions directly for one turn in any mode. Chat has no tools, so use this shortcut or **Always**. Children inherit their parent's enabled skills. A parent can start an assignment with `/code-review` to ask a child to use the skill. The child still needs the usual tool approval for an on-demand request.
+
+The token counts are rough estimates based on text length. Actual usage varies by model, mode and formatting. Import copies the name, description and instructions into `%LOCALAPPDATA%\ClineVoiceStudio\agents.json`. The original file stays untouched. Studio ignores bundled scripts, supporting files and permission metadata. Skills can influence the model's actions, so review imported instructions before enabling them. Existing tool permissions and sandbox checks still apply.
 
 ## Tool approvals
 
@@ -167,7 +239,9 @@ This example enables delegation. New agents start with **Delegate tasks** and **
 2. **Global auto** sets the default for all agents using that tool. Unchecked means ask first. **Global commands** is a separate tool that allows Windows shell execution.
 3. **This agent** can follow the global default, ask first or auto-approve. Agent settings persist across chats and restarts.
 4. **This chat** can override that choice until you replace the chat or close Studio. Check **In effect** to see the result. Plan mode limits the agent to reads and searches.
-5. **Save** applies all changes together. It resolves matching pending requests in this chat immediately. Other agents keep their existing review prompts. Running operations can finish. **Reset approvals** clears automatic choices and overrides for the listed tools without changing which tools are enabled.
+5. **Save** applies all changes together. It resolves matching pending requests in this chat immediately. Other agents keep their existing review prompts. Running operations can finish. **Reset shown approvals** clears automatic choices and overrides for the filtered tools without changing which tools are enabled.
+
+Window capture, checkpoint restore, agent consultation, model comparison and benchmarking always require your approval. The optional tools that run code or use Git also require **Global commands** and a separate approval each time.
 
 ## Inspecting actions
 
@@ -203,7 +277,11 @@ Studio starts the Cline worker and warms up Whisper and Piper in separate local 
 
 Press **Space** or click **Talk** to open the microphone. Studio waits for about 540 ms of silence before transcribing. Detected speech interrupts the current report and discards its remaining sentences. Other reports stay queued until capture ends. Switching agents or typing to another agent leaves playback alone. **Stop audio** clears playback and the queue. Headphones help keep speaker playback out of the microphone.
 
-In **Chat**, Studio sends complete sentences of plain prose to Piper as Cline generates them. Formatted content can delay speech until the final answer. Studio saves the completed reply once. A turn that fails or gets cancelled can already have spoken some words. Chat uses the same model, conversation, memory settings and workspace as the other modes. To read files or perform actions, switch back to **Plan** or **Act**. These modes wait for the final answer before reading it aloud. Their separate approval and progress cues still work.
+**Chat**, **Plan** and **Act** display public text as the model sends it. A pulsing cursor marks the live preview. Switching agents shows that agent's own preview. A tool call can replace a tentative response, and cancelling clears it. Studio saves only the completed reply. A model that returns the whole answer at once may show little animation.
+
+With **Read replies** enabled, Chat, Plan and Act send the first short phrase to Piper while the model keeps writing. Studio usually starts at a natural pause or after five complete words. It displays each phrase before queuing speech and reads the remaining text as it arrives. A model that sends the whole answer at once, long formatted blocks or another agent already speaking can delay playback.
+
+Plan and Act can speak public comments before a tool request. Approval and progress cues still work. You may hear words from a response that later changes, fails or gets cancelled. Only the final answer is saved as the reply.
 
 **Read replies** applies to the selected agent. Independent agents start with speech on and children start muted. Studio remembers the setting for independent agents across sessions and restarts. Turning it off silences that agent's replies and cues, including any still in the queue. **Stop audio** applies to all agents.
 
@@ -215,13 +293,13 @@ The Studio SDK host uses local mode with no telemetry service configured. Approv
 
 ### Performance
 
-Expand **Performance** below the avatar to see the selected chat's latest turn. Timings stay in memory and reset when Studio closes. The panel shows a dash when a measurement is unavailable, for example when the agent is muted or uses Windows speech.
+Expand **Performance** below the avatar to see the selected chat's latest turn. Timings stay in memory and reset when Studio closes. The panel shows a dash when a measurement is unavailable, for example when the agent is muted or uses Windows speech. **Queue wait** appears only when this turn waited for other model requests, and totals those waits.
 
 | Reading | What Studio measures |
 | --- | --- |
 | End detection | Last detected voice frame to transcription start. |
 | Transcription | Whisper processing and handoff to Studio for an automatically sent voice message. |
-| First text | First SDK model request to its first public text fragment. Reasoning and tool data stay out of speech. |
+| First text | First model slot acquisition to the first public text fragment. Reasoning and tool data stay out of speech. |
 | First synthesis | Time Piper took to render the first segment. |
 | First audio | Last detected voice frame or typed submission to the first non-silent reply frame reported by ffplay. This includes waiting behind other speakers. Audio hardware can add delay. |
 | Turn complete | Dispatch to the final result, including tools and approval waits. Playback can continue afterward. |
@@ -230,7 +308,7 @@ Some intervals overlap. Compare similar prompts in the same mode and separate fi
 
 ### Voice input recovery
 
-Studio keeps microphone capture and speech detection in the desktop app. A separate local Python process loads Whisper once and transcribes each recording. Studio sends audio through a private process pipe and keeps the model loaded between turns. It writes no audio files for transcription. The resulting text follows the usual chat history and memory settings.
+Studio keeps microphone capture and speech detection in the desktop app. A separate local Python process loads Whisper once and transcribes each recording. Short clips use a smaller processing window to reduce padding. Longer dictation uses the standard 30-second window. Studio sends audio through a private process pipe and keeps the model loaded between turns. It writes no audio files for transcription. The resulting text follows the usual chat history and memory settings.
 
 If Whisper fails to load, exits unexpectedly or times out, Studio shows a message below the chat. You can keep typing and listening to replies. Press **Talk** or **Space** with an empty composer and repeat your request to retry. Studio starts a new speech process when needed. A failed or cancelled recording is discarded and never sent as an agent request.
 

@@ -1,0 +1,84 @@
+{
+  "Development": [
+    ["project_index","Project index","Index sandbox source files and report file counts, extensions and symbol totals."],
+    ["project_map","Project map","Summarize sandbox source files, symbols and imports. Optionally focus on one relative path.","path?"],
+    ["semantic_search","Semantic search","Rank code by meaning with a local embedding model, with ranked keyword fallback.","query"],
+    ["dependency_graph","Dependency graph","List import edges for indexed source files.","path?"],
+    ["find_references","Find references","Locate references to an identifier with file names and line numbers.","symbol"],
+    ["detect_dead_code","Potential dead code","Find declarations without other indexed references. Heuristic only."],
+    ["detect_duplicates","Duplicate code","Find repeated six-line code blocks."],
+    ["analyze_complexity","Code complexity","Rank Python functions by decision count.","path?"],
+    ["generate_documentation","Generate documentation","Draft Markdown API documentation from a Python source file.","path"],
+    ["inspect_api","Inspect API","Read Python signatures, classes and docstrings without imports.","path"],
+    ["git_blame","Git blame","Read committed line attribution from the original Git project for one relative file. Requires Global commands.","path line?","run"]
+  ],
+  "Testing": [
+    ["checkpoint","Checkpoint","Save one temporary restore point for working files in this open sandbox. Replaces the previous point.","","write"],
+    ["rollback","Restore checkpoint","Revert sandbox edits and remove new working files since the checkpoint. Does not change the original.","","restore"],
+    ["run_tests","Run Python tests","Run Python unittest discovery in a sandbox folder with host permissions. Default is project root.","path?","run"],
+    ["performance_profile","Profile Python","Run a Python script under cProfile with host permissions.","path","run"],
+    ["memory_profile","Profile allocations","Run a Python script and report Python allocation peaks with host permissions.","path","run"],
+    ["code_coverage","Line coverage","Run Python unittest discovery and measure executed project lines with host permissions.","path?","run"],
+    ["benchmark_compare","Compare runtimes","Run two Python scripts three times each with host permissions and compare median times.","path other","run"],
+    ["generate_test_cases","Generate test cases","Suggest boundary inputs from Python function signatures and comparison constants.","path"],
+    ["parse_traceback","Parse traceback","Extract exception and stack frames from a local text log.","path"],
+    ["validate_output","Validate output","Compare two text files and report the first differences.","path other"],
+    ["monitor_logs","Monitor log","Read a log tail and follow new lines briefly.","path"]
+  ],
+  "Visual inspection": [
+    ["capture_window","Capture window","Ask the user to select a window and preview a screenshot for this chat.","","capture"],
+    ["capture_region","Capture region","Ask the user to select a window and crop an area for this chat.","","capture"],
+    ["capture_sequence","Capture sequence","Ask the user to share a short series of frames from a selected window.","","capture"],
+    ["compare_screenshots","Compare screenshots","Measure changed pixels between the last two shared frames or two sandbox images.","path? other?"],
+    ["analyze_layout","Analyze layout","Flag overlapping and clipped rectangles in a JSON UI export with width, height and elements containing x,y,width,height.","path"],
+    ["ocr_image","Read image text","Extract text locally using Windows OCR or an installed Tesseract fallback.","path"],
+    ["inspect_image","Inspect image","Read size, color and transparency statistics for a sandbox image.","path"],
+    ["generate_preview","Generate preview","Render a scaled image or plain text preview to a new sandbox PNG.","path output","write"]
+  ],
+  "Research": [
+    ["search_papers","Search papers","Search Crossref by public keywords and return titles, authors, years and DOI links.","query"],
+    ["verify_citation","Verify citation","Look up a DOI in Crossref to check bibliographic metadata.","doi"],
+    ["citation_graph","Citation graph","List outgoing DOI references and citation count from Crossref.","doi"],
+    ["research_timeline","Research timeline","Search Crossref and order matching publications by date.","query"],
+    ["literature_matrix","Literature matrix","Compare publication metadata from Crossref for public keywords.","query"],
+    ["extract_equations","Extract equations","Find equation-like text and LaTeX in a PDF or text file.","path"],
+    ["compare_papers","Compare papers","Compare terms and method or result excerpts in two PDFs or text files.","path other"],
+    ["compare_documents","Compare documents","Compare two local text or PDF documents.","path other"],
+    ["local_knowledge_search","Search local documents","Find matching passages in local PDFs, Markdown and text documents.","query"]
+  ],
+  "Math": [
+    ["calculator","Calculator","Evaluate arithmetic including powers, square root, log and trigonometry.","expression"],
+    ["symbolic_math","Symbolic math","Expand a polynomial in x, differentiate, integrate or solve up to quadratic. Use * for multiplication.","expression operation"],
+    ["statistical_analysis","Statistics","Compute mean, median, standard deviation and quartiles.","values"],
+    ["plot_data","Plot data","Write a line plot of numeric values to a new sandbox PNG.","values output","write"],
+    ["dataset_profile","Dataset profile","Summarize CSV or TSV fields, missing cells and numeric ranges.","path"],
+    ["unit_converter","Unit converter","Convert length, time, temperature, mass, speed or storage units.","value from_unit to_unit"],
+    ["curve_fitting","Fit curve","Fit a polynomial of degree 1 to 5 to x and y values.","x values degree?"],
+    ["monte_carlo","Monte Carlo","Bootstrap a sample mean and estimate a 95 percent interval.","values trials?"]
+  ],
+  "Games": [
+    ["measure_fps","Measure FPS","Calculate FPS and frame timing from an array of frame durations in milliseconds.","values"],
+    ["frame_analysis","Frame analysis","Find slow frames and frame pacing variation from frame durations in milliseconds.","values"],
+    ["inspect_assets","Inspect assets","Inventory image, sound and model files in this sandbox."],
+    ["sprite_sheet","Sprite sheet","Pack sandbox images in order into a new PNG grid.","files output columns?","write"],
+    ["inspect_3d_model","Inspect 3D model","Summarize Wavefront OBJ geometry, bounds and face counts.","path"],
+    ["collision_test","Collision test","Check two axis-aligned rectangles given as x,y,width,height arrays.","a b"],
+    ["simulate_game_logic","Simulate game logic","Run a headless Python simulation script with host permissions.","path","run"],
+    ["balance_analysis","Balance analysis","Calculate win rates and score variation from game scores and a winning threshold.","values value"]
+  ],
+  "Agents": [
+    ["context_inspector","Context inspector","Report context limit, last measured usage and estimated prompt composition without private content."],
+    ["memory_search","Search memory","Search eligible saved notes using this agent's existing memory permissions.","query"],
+    ["task_planner","Task checklist","Set a temporary checklist or read it back. Prefix finished items with [x].","tasks?"],
+    ["agent_consult","Agent consultation","Seek an independent tool-free opinion from an agent number using its local model and only the supplied question.","agent question","manual"],
+    ["verify_work","Verify work","Check expected sandbox files against an optional literal requirement and the current checklist.","files query?"]
+  ],
+  "Diagnostics": [
+    ["gpu_monitor","GPU monitor","Read NVIDIA utilization and video memory with nvidia-smi."],
+    ["system_resources","System resources","Measure local CPU load and available physical RAM."],
+    ["model_benchmark","Model benchmark","Time a fixed short tool-free generation on this local Ollama model.","","manual"],
+    ["model_compare","Compare models","Compare local model replies and speed for a question on this and another agent's model.","agent question","manual"],
+    ["context_estimator","Estimate context","Estimate available context and the cost of an optional text sample.","query?"],
+    ["inference_monitor","Inference monitor","List resident local Ollama models and their memory and context allocations."]
+  ]
+}

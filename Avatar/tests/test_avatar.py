@@ -24,6 +24,26 @@ class TestAvatar(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(speech_meter,"_stop",bytearray(16)))
 
+    def test_whisper_sizes_each_window_and_restores_long_dictation(self):
+        with patch.object(conversation,"load_whisper") as load:
+            decode = load.return_value.transcribe
+            decode.return_value = ([Mock(text=" test phrase")],None)
+            for frames,window in [(16000,5),(16000*7+1,9),(16000*40,30)]:
+                samples = range(frames)
+                self.assertEqual(conversation.decode(samples),"test phrase")
+                decode.assert_called_with(samples,language="en",vad_filter=True,beam_size=3,
+                                          chunk_length=window)
+
+    def test_fixed_window_whisper_retries_even_if_iteration_fails(self):
+        def incompatible():
+            raise ValueError("Expected 3000 frames")
+            yield
+        with patch.object(conversation,"load_whisper") as load:
+            decode = load.return_value.transcribe
+            decode.side_effect = [(incompatible(),None),([Mock(text=" intact")],None)]
+            self.assertEqual(conversation.decode(range(16000)),"intact")
+            self.assertEqual([c.kwargs["chunk_length"] for c in decode.call_args_list],[5,30])
+
     def test_whisper_rejects_corrupt_cache_offline(self):
         import whisper_model
         with tempfile.TemporaryDirectory() as tmp:

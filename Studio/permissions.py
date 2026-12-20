@@ -1,11 +1,24 @@
 """Explicit tool permissions for Studio. The SDK still checks every request."""
 import json
+from pathlib import Path
 from typing import NamedTuple
 
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
-                             QLabel, QMessageBox, QPushButton, QVBoxLayout)
+                             QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+LIBRARY = json.loads(Path(__file__).with_name("toolbox.json").read_text(encoding="utf-8"))
+EXTRA = {row[0]:row[1] for rows in LIBRARY.values() for row in rows}
+KINDS = {row[0]:row[4] if len(row)>4 else "read" for rows in LIBRARY.values() for row in rows}
+HOST = {key for key,value in KINDS.items() if value=="run"}
+MANUAL = HOST | {key for key,value in KINDS.items() if value in ("capture","manual","restore")}
+GROUPS = {group:{row[0] for row in rows} for group,rows in LIBRARY.items()}
+GROUPS["Development"].update(("read_files","search_codebase","editor","apply_patch"))
+GROUPS["Research"].update(("web_search","fetch_web_content","read_pdf","read_document","read_spreadsheet"))
+GROUPS["Agents"].update(("delegate_tasks","load_skill"))
+GROUPS["Commands"] = {"sandbox_command","run_commands"}
 
 TOOLS = {
+    "load_skill": "Load skill",
     "read_files": "Read files",
     "read_pdf": "Read PDF",
     "read_document": "Read Word and slides",
@@ -18,8 +31,10 @@ TOOLS = {
     "sandbox_command": "Sandbox commands",
     "run_commands": "Global commands",
     "delegate_tasks": "Delegate tasks",
+    **EXTRA,
 }
-READ_ONLY = {"read_files", "read_pdf", "read_document", "read_spreadsheet", "search_codebase", "web_search"}
+READ_ONLY = {"load_skill", "read_files", "read_pdf", "read_document", "read_spreadsheet", "search_codebase", "web_search"}
+READ_ONLY.update(key for key,value in KINDS.items() if value not in ("run","write","restore"))
 
 
 def load_defaults(path):
@@ -39,10 +54,12 @@ def allowed(session, defaults, settings=None):
 
 
 def tool_enabled(tool,settings):
-    return settings.get(tool,"off" if tool in ("run_commands","delegate_tasks") else "inherit") != "off"
+    return settings.get(tool,"off" if tool in EXTRA or tool in ("run_commands","delegate_tasks") else "inherit") != "off"
 
 
 def auto_approved(tool,settings,overrides,defaults):
+    if tool in MANUAL:
+        return False
     mode = settings.get(tool)
     auto = tool in defaults if mode in (None,"inherit") else mode == "auto"
     return tool_enabled(tool,settings) and overrides.get(tool,auto)
@@ -61,6 +78,7 @@ class AgentTools(QDialog):
         super().__init__(parent)
         self.setWindowTitle(session.name + " tools and approvals")
         self.setMinimumWidth(805)
+        self.resize(880,660)
         self.settings = settings
         self.defaults = defaults
         self.session = session
@@ -76,7 +94,20 @@ class AgentTools(QDialog):
         header.addWidget(self.count)
         layout.addLayout(header)
         layout.addWidget(QLabel("Global and agent settings persist. Chat overrides reset when you replace the chat or close Studio."))
-        grid = QGridLayout()
+        filters = QHBoxLayout()
+        self.search = QLineEdit(placeholderText="Search tools")
+        self.search.setClearButtonEnabled(True)
+        self.category = QComboBox()
+        self.category.addItems(["All categories",*GROUPS])
+        filters.addWidget(self.search,1)
+        filters.addWidget(self.category)
+        layout.addLayout(filters)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        content = QWidget()
+        scroll.setWidget(content)
+        grid = QGridLayout(content)
         grid.setHorizontalSpacing(17)
         grid.setVerticalSpacing(6)
         grid.setColumnStretch(0,1)
@@ -109,17 +140,20 @@ class AgentTools(QDialog):
                 widget.toggled.connect(self.refresh)
             for combo in (agent,chat):
                 combo.currentIndexChanged.connect(self.refresh)
-        layout.addLayout(grid)
+        grid.setRowStretch(len(self.rows)+1,1)
+        layout.addWidget(scroll,1)
+        self.search.textChanged.connect(self.filter_rows)
+        self.category.currentTextChanged.connect(self.filter_rows)
         self.refresh()
-        warning = QLabel("Sandbox commands stay in the working copy. Global commands can change files outside "
-                         "it with your Windows permissions. Web tools can send data online.",objectName="warning")
+        warning = QLabel("Tests and profiling require Global commands and can access Windows outside the copy. "
+                         "Web and paper searches send queries online. Window capture always asks you to choose and share.",objectName="warning")
         warning.setWordWrap(True)
         layout.addWidget(warning)
-        layout.addWidget(QLabel("Save applies to pending requests in this chat immediately. Running operations can finish.",objectName="soft"))
+        layout.addWidget(QLabel("Save updates pending approvals immediately. Newly enabled tools are available next turn.",objectName="soft"))
         buttons = QHBoxLayout()
-        for title,action in (("Enable all",lambda: self.toggle_all(True)),
-                             ("Disable all",lambda: self.toggle_all(False)),
-                             ("Reset approvals",self.reset),("Cancel",self.reject),("Save",self.accept)):
+        for title,action in (("Enable shown",lambda: self.toggle_all(True)),
+                             ("Disable shown",lambda: self.toggle_all(False)),
+                             ("Reset shown approvals",self.reset),("Cancel",self.reject),("Save",self.accept)):
             if title == "Cancel":
                 buttons.addStretch()
             button = QPushButton(title,objectName="accent" if title=="Save" else "")
@@ -128,17 +162,30 @@ class AgentTools(QDialog):
             buttons.addWidget(button)
         layout.addLayout(buttons)
 
+    def filter_rows(self):
+        query = self.search.text().strip().casefold()
+        group = GROUPS.get(self.category.currentText(),TOOLS)
+        for key,row in self.rows.items():
+            show = key in group and query in (TOOLS[key]+" "+key).casefold()
+            for widget in row:
+                widget.setVisible(show)
+
     def refresh(self):
         settings,overrides,defaults = self.choices()
         auto = 0
         for tool,row in self.rows.items():
             enabled = row.enabled.isChecked()
-            row.agent.setEnabled(enabled)
-            row.chat.setEnabled(enabled)
+            row.agent.setEnabled(enabled and tool not in MANUAL)
+            row.chat.setEnabled(enabled and tool not in MANUAL)
+            row.global_auto.setEnabled(tool not in MANUAL)
             if not enabled:
                 text,color = "Disabled","#8799b1"
             elif self.session.mode == "plan" and tool not in READ_ONLY:
                 text,color = "Act only","#8799b1"
+            elif tool in HOST and not tool_enabled("run_commands",settings):
+                text,color = "Needs global","#ffd498"
+            elif tool in MANUAL:
+                text,color = "Always ask","#ffd498"
             elif auto_approved(tool,settings,overrides,defaults):
                 text,color = "Auto-approve","#83e8e7"
                 auto += 1
@@ -178,10 +225,17 @@ class AgentTools(QDialog):
 
     def toggle_all(self, enabled):
         for row in self.rows.values():
+            if row.enabled.isHidden():
+                continue
+            row.enabled.blockSignals(True)
             row.enabled.setChecked(enabled)
+            row.enabled.blockSignals(False)
+        self.refresh()
 
     def reset(self):
         for row in self.rows.values():
+            if row.enabled.isHidden():
+                continue
             row.global_auto.setChecked(False)
             row.agent.setCurrentIndex(0)
             row.chat.setCurrentIndex(0)
@@ -196,11 +250,12 @@ class AgentTools(QDialog):
             settings.pop(tool,None)
             overrides.pop(tool,None)
             if not row.enabled.isChecked():
-                settings[tool] = "off"
+                if tool not in EXTRA:
+                    settings[tool] = "off"
                 continue
             if row.agent.currentIndex():
                 settings[tool] = "auto" if row.agent.currentIndex()==2 else "ask"
-            elif tool in ("run_commands","delegate_tasks"):
+            elif tool in EXTRA or tool in ("run_commands","delegate_tasks"):
                 settings[tool] = "inherit"
             if row.chat.currentIndex():
                 overrides[tool] = row.chat.currentIndex()==2
