@@ -318,7 +318,7 @@ function requestContext(s, request) {
   }
   const messages = request.messages.slice(start);
   const images = [];
-  const uploads = sessions.get(s.parentId)?.uploads;
+  const uploads = sessions.get(s.parentId)?.uploads ?? s.inheritedUploads;
   const index = messages.findLastIndex(m => m.role === "user");
   if (index < 0) return;
   if (uploads?.length) {
@@ -415,6 +415,11 @@ async function start(s, msg, cwd) {
   const initialCompactionState = switching || msg.resume ? await host.readSessionCompactionState(s.id) : undefined;
   if (!switching) {
     if (!s.parentId) s.uploads = savedUploads(previous);
+    else if (!sessions.get(s.parentId)?.uploads) {
+      // An idle restored child can receive a message before its parent starts.
+      if (!/^[a-f0-9]{32}$/.test(s.parentId) || s.parentId===s.id) throw Error("Invalid parent.");
+      s.inheritedUploads = savedUploads(await host.readSessionMessages(s.parentId));
+    }
     const setup = await modelConfig(modelId,msg);
     s.vision = setup.vision;
     s.local = setup.local;
@@ -563,8 +568,8 @@ async function run(msg) {
       s.earlySkipped = s.autoSkipped = null;
     } else if (!s.cancel) {
       s.measuring = msg.profile === true;
-      s.stream = msg.streamText===true || msg.streamSpeech===true ||
-        (s.chatOnly && msg.streamSpeech !== false && !s.parentId);
+      // The desktop decides whether to speak the public text stream.
+      s.stream = msg.streamText ?? (s.chatOnly && !s.parentId);
       result = await host.runTurn(turnInput(s,msg));
     }
   } catch (e) { error = e.message; }
@@ -602,6 +607,8 @@ async function run(msg) {
 async function handle(msg) {
   if (msg.op === "retire") {
     for (const id of msg.ids) if (/^[a-f0-9]{32}$/.test(id)) children.add(id);
+    // Stop all live work on EOF, but leave explicitly retained SDK history on disk.
+    for (const id of msg.keep || []) children.delete(id);
     return;
   }
   if (!/^[a-f0-9]{32}$/.test(msg.id)) throw Error("Invalid session.");

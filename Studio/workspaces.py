@@ -20,30 +20,50 @@ def _check_directory(path):
             raise OSError(f"Refusing to remove a linked or invalid folder. Check {path}")
 
 
-def discard(data, sid):
-    """The caller stops the SDK session before removing its working files."""
+def _cleanup(data, sid, keep):
+    """Remove transient copies only after the SDK has stopped using them."""
     if not re.fullmatch(r"[a-f0-9]{32}", sid):
         raise OSError("Invalid sandbox identifier.")
     root, records = data/"sandboxes", data/"sandbox-state"
     _check_directory(root)
     _check_directory(records)
-    paths = [root/sid, records/sid, *root.glob(".preparing-"+sid+"-*")]
+    paths = [records/sid, *root.glob(".preparing-"+sid+"-*")]
+    _check_directory(root/sid)
+    if not keep:
+        paths.append(root/sid)
     for path in paths:
         _check_directory(path)
     for path in paths:
         if path.exists():
             shutil.rmtree(path)
-    (records/(sid+".json")).unlink(missing_ok=True)
+    if not keep or not (root/sid).is_dir():
+        (records/(sid+".json")).unlink(missing_ok=True)
+
+
+def discard(data, sid):
+    _cleanup(data, sid, keep=False)
+
+
+def keep_copy(data, sid):
+    """Keep the working files and merge baseline, but release temporary checkpoints."""
+    _cleanup(data, sid, keep=True)
+    if (data/"sandboxes"/sid).is_dir():
+        # Shutdown can land between the worker's final rename and the ready event.
+        _mark_copy(data, sid, True)
 
 
 def forget_copy(data, sid):
     """Keep history order and Cline context while allowing a fresh copy next time."""
+    _mark_copy(data, sid, False)
+
+
+def _mark_copy(data, sid, present):
     path = data/"history"/(sid+".json")
     if path.is_file():
         info = path.stat()
         record = json.loads(path.read_text(encoding="utf-8"))
-        if record.get("sandboxed"):
-            record["sandboxed"] = False
+        if bool(record.get("sandboxed")) != present:
+            record["sandboxed"] = present
             write_json(path, record)
             os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
 

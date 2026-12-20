@@ -1,4 +1,6 @@
 # Windows x64, CPython 3.11. Shared by Studio and the optional VS Code Avatar.
+# Edit direct dependencies here, then regenerate requirements.lock as described in README.md.
+# Setup.cmd and CI install from requirements.lock, the authoritative list of versions and hashes.
 PyQt5==5.15.10
 numpy==1.26.4
 sounddevice==0.4.6

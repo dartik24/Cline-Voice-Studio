@@ -136,7 +136,7 @@ class SDK(unittest.TestCase):
             self.take("final",a)
         for turn,mode in enumerate(("chat","plan","act"),5):
             self.send(a,turn=turn,prompt=f"recent probe {turn}",mode=mode,recentOnly=True,
-                      resume=True,used=27000,memory="recall-marker",streamSpeech=False)
+                      resume=True,used=27000,memory="recall-marker",streamText=False)
             result = json.loads(self.take("final",a)["text"])
             self.assertEqual(result["tags"],[str(i) for i in range(turn-3,turn+1)])
             self.assertTrue(result["memory"])
@@ -305,7 +305,7 @@ class SDK(unittest.TestCase):
             self.assertEqual((data["listed"],data["instructions"],data["loader"]),expected)
         for prefix,expected in [("",False),("/review ",True)]:
             b = uuid.uuid4().hex
-            self.send(b,mode="chat",skills=[skill],prompt=prefix+"skill probe",streamSpeech=False)
+            self.send(b,mode="chat",skills=[skill],prompt=prefix+"skill probe",streamText=False)
             self.take("ready",b)
             data = json.loads(self.take("final",b)["text"])
             self.assertEqual(data["instructions"],expected)
@@ -581,7 +581,7 @@ class SDK(unittest.TestCase):
             with self.subTest(model=model,mode=mode,free=free,chars=chars):
                 a = uuid.uuid4().hex
                 self.send(a,model=model,mode=mode,vram=16380,freeVram=free,modelBytes=7*2**30,
-                          prompt="window probe",memory="x"*chars,streamSpeech=False)
+                          prompt="window probe",memory="x"*chars,streamText=False)
                 self.assertEqual(self.take("ready",a)["limit"],expected)
                 self.assertEqual(self.take("final",a)["text"],str(expected))
 
@@ -589,7 +589,7 @@ class SDK(unittest.TestCase):
         a = uuid.uuid4().hex
         def probe(turn,mode,prompt="prompt probe"):
             self.send(a,model="gemma4:12b",mode=mode,turn=turn,prompt=prompt,vram=16380,
-                      streamSpeech=False,resume=turn>1)
+                      streamText=False,resume=turn>1)
             if turn==1:
                 self.take("ready",a)
             return self.take("final",a)["text"]
@@ -649,7 +649,7 @@ class SDK(unittest.TestCase):
     def test_sdk_automatic_compaction_waits_for_foreground_inference(self):
         a,b = uuid.uuid4().hex,uuid.uuid4().hex
         for turn in range(1,4):
-            self.send(b,turn=turn,model="small-test",mode="chat",streamSpeech=False,
+            self.send(b,turn=turn,model="small-test",mode="chat",streamText=False,
                       prompt="Study the sample carefully. "*150)
             if turn==1:
                 self.take("ready",b)
@@ -657,7 +657,7 @@ class SDK(unittest.TestCase):
         self.send(a,prompt="hold inference")
         self.take("ready",a)
         self.take("generating")
-        self.send(b,turn=4,model="small-test",mode="chat",streamSpeech=False,profile=True,
+        self.send(b,turn=4,model="small-test",mode="chat",streamText=False,profile=True,
                   prompt="Study the sample carefully. "*150)
         self.assertEqual(self.take("compression",b)["phase"],"started")
         self.assertTrue(self.take("queue",b)["waiting"])
@@ -692,10 +692,10 @@ class SDK(unittest.TestCase):
                     self.assertIn(event["type"],["ready","usage"],event)
         self.assertEqual(phases,["started","completed"])
 
-    def test_public_text_can_stream_in_every_mode_with_speech_disabled(self):
+    def test_public_text_can_stream_in_every_mode(self):
         for mode in ["act","plan","chat"]:
             a = uuid.uuid4().hex
-            self.send(a,prompt="visual stream test",mode=mode,streamText=True,streamSpeech=False)
+            self.send(a,prompt="visual stream test",mode=mode,streamText=True)
             self.take("ready",a)
             self.assertEqual(self.take("delta",a)["text"],"First sentence. More")
             self.assertEqual(self.take("delta",a)["text"]," words.")

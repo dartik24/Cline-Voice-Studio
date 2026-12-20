@@ -86,17 +86,17 @@ class Runtime(QObject):
             if self.worker is worker:
                 self.event.emit({"type":"offline","log":str(self.folder/"worker.log")})
 
-    def shutdown(self, children=()):
+    def shutdown(self, children=(), keep=()):
         # Also retire sessions left behind by an earlier interrupted shutdown.
         if children:
             self.start()
         worker, self.worker = self.worker, None
         if worker is not None:
-            if children:
-                self.requests.put({"op":"retire","ids":list(children)})
+            if children or keep:
+                self.requests.put({"op":"retire","ids":list(children),"keep":list(keep)})
             self.requests.put(None)
             try:
-                worker.wait(timeout=8 if children else 3)
+                worker.wait(timeout=8 if children or keep else 3)
             except subprocess.TimeoutExpired:
                 worker.kill()
                 worker.wait()
@@ -166,6 +166,11 @@ class Session:
     @property
     def name(self):
         return f"Agent {self.agent:02}"
+
+    @property
+    def reusable_child(self):
+        # A queued assignment may have been saved before its first working copy.
+        return bool(self.parent_id and (self.sandboxed or (not self.ready and self.outcome=="Ready")))
 
     @property
     def thinking(self):
@@ -279,6 +284,7 @@ class Roster:
             numbers = data["agents"]
             prior = data["legacy"]
             muted = data.get("muted", [])
+            kept = data.get("keptChildren",{})
             tools = data.get("tools", {})
             skills = data.get("skills", {})
             contexts = data.get("contexts")
@@ -296,7 +302,9 @@ class Roster:
         except (KeyError, TypeError, ValueError, OSError):
             numbers, prior, muted, tools, unrestricted = [1, 2], {}, [], {}, []
             skills = {}
+            kept = {}
             split = True
+        self.kept_children = kept if isinstance(kept,dict) else {}
         records = [s for s in records if not s.parent_id]
         self.muted = {n for n in muted if type(n) is int and n in numbers} if isinstance(muted, list) else set()
         self.numbers = set(numbers)
@@ -341,6 +349,7 @@ class Roster:
     def save(self):
         write_json(self.path, {"agents": sorted(self.numbers), "legacy": self.legacy,
                                "splitCommands": True, "temporaryChildren": True,
+                               "keptChildren": self.kept_children,
                                "contexts":self.contexts,
                                "skills":self.skills,
                                "muted": sorted(self.muted & self.numbers),

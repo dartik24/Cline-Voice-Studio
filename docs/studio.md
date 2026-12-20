@@ -89,7 +89,7 @@ The parent can remove only its own idle children. Deletion clears their chats, s
 
 Use **Cancel task** on a child to stop that assignment or **Cancel group** on the waiting parent to stop the batch. Cancelling or ending the parent task removes its sandbox and all linked child sandboxes after confirmation. Deleting a parent chat removes its children, their chats and their private memory.
 
-**Children last only until Studio closes.** Review child conversations and merge any files you want to keep through both merge steps before exiting. Confirming exit stops queued and running children and removes their chats, SDK sessions, sandboxes and private notes. Independent agents, parent conversations, completed reports in parent chats and files merged into the original project remain. After an interrupted shutdown, Studio skips old children on startup and retries cleanup on the next confirmed exit.
+**Keeping a team across restarts.** Choose **Keep sandboxes** when closing Studio. Children reopen idle with their agent numbers, parent links, conversations, private notes and working files. A child that was queued before its first turn starts its copy on the next assignment. Ask the parent to continue with a child by number, or select the child directly. Pending approvals and unfinished assignments do not run automatically.
 
 ## Private sandboxes
 
@@ -97,7 +97,13 @@ Choose the project folder you want the agent to start from. On the first task, S
 
 **Open sandbox** opens the working copy in Explorer. When the agent is idle, click **Merge...** to see additions, updates, deletions and conflicts. Check the files to apply, then click **Merge selected**. Deletions require an explicit check. Studio compares file hashes with the initial copy or the last merge, blocks conflicts, and rechecks the list before writing. A merge applies whole files. Compare conflicts manually before discarding the copy. Older copies without a baseline require manual copying. There is no automatic synchronization.
 
-**Merge before ending a task.** Studio asks for confirmation before removing the copy on **Cancel task**, **New session**, **Manage** → **End task and remove sandbox**, or chat or agent deletion. Closing the app removes all chat sandboxes after confirmation. Unmerged files are lost. Merged files stay in the project. Ending a task or closing Studio preserves chat history. The next task in a retained chat starts from a new copy of the project.
+**When closing Studio**, one choice covers every chat, including older chats in **Recent sessions**.
+
+- **Keep sandboxes** is the default. It stops running tasks and keeps each working copy attached to its conversation, including the original file hashes for merge review and notes about pending edits. Reopen the chat to continue or merge. External edits to the original project can cause merge conflicts.
+- **Discard sandboxes** stops running tasks and removes all working copies, unmerged changes, pending notes and child agents, including their chats and private notes. Independent and parent chats remain. Their next task starts from a fresh copy.
+- **Cancel** leaves Studio open. Use this to finish work or review changes before closing.
+
+Neither close option merges files. Merged files stay in the project. Studio still asks before removing a copy through **Cancel task**, **New session**, **Manage** → **End task and remove sandbox**, or chat or agent deletion. Temporary checkpoints expire when you close Studio, even if you keep the working files.
 
 Pick a project directory with enough disk space for a copy. Studio skips symbolic links, junctions, version control metadata, common virtual environments, `node_modules`, Python bytecode caches and common credential files such as `.env` and private keys. Other sensitive files may still be copied. The file tools check requested paths against the working copy.
 

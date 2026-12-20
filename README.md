@@ -11,7 +11,7 @@ Whisper transcribes your speech, Ollama runs the selected model, the Cline SDK h
 *Simulated session. The parent is asking to send follow-up assignments to Agents 02 and 03.*
 
 > [!IMPORTANT]
-> **Merge before closing.** Each chat works in a private copy. Use **To parent...** for child edits, then **Merge...** on the parent to apply selected files to your project. Confirming exit deletes all unmerged work and temporary child chats.
+> **Choose what happens when you close Studio.** **Keep sandboxes** reopens each chat with its working files and restores child agents idle. **Discard sandboxes** removes unmerged work and child chats. To apply edits to the original project, use **To parent...** for child edits, then **Merge...** on the parent. [See sandbox retention](docs/studio.md#private-sandboxes).
 
 **For local use**, select a locally installed model on a local Ollama server. Leave online tools and **Global commands** disabled. Web search sends queries to DuckDuckGo, paper searches and DOI lookups contact Crossref, and [web fetches](docs/studio.md#web-search) contact approved public destinations. Review queries, URLs and screenshot previews for private information before sharing.
 
@@ -163,7 +163,7 @@ Use **Skills** to create reusable instructions or import a local `SKILL.md`. Cho
 
 ## Work with child agents
 
-Use **+ Agent** for independent tasks that can run concurrently. Agents share one model generation slot. A new user message goes ahead of queued background work, and tools can run while another agent generates a reply. For one coordinated task, a parent can reuse up to three children. Children work one at a time in their own copies and report back to the parent.
+Use **+ Agent** for independent tasks that can run sequentially. Agents share one model generation slot. A new user message goes ahead of queued background work, and tools can run while another agent generates a reply. For one coordinated task, a parent can reuse up to three children. Children work one at a time in their own copies and report back to the parent.
 
 1. Select the parent, choose **Act** and open **Tools and approvals**. Enable **Delegate tasks**, leave it on **Ask first** and click **Save**.
 2. Click **Attach** to add a brief, then ask “Have one child compare the code with the attached brief and another check test coverage. Summarize the gaps.”
@@ -234,7 +234,7 @@ Open **Memory** to manage local notes. With automatic learning enabled, the sele
 
 ### Updating an existing checkout
 
-Merge the work you want to keep and close Studio. In PowerShell, open the project folder on `main` and run the following commands.
+Close Studio and choose **Keep sandboxes**. If your current version only offers to discard unmerged work, cancel and merge or back up your files before closing. In PowerShell, open the project folder on `main` and run the following commands.
 
 ```powershell
 git pull --ff-only

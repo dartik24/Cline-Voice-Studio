@@ -23,7 +23,7 @@ class FakeRuntime(QObject):
     def send(self, msg):
         self.messages.append(msg)
 
-    def shutdown(self, children=()):
+    def shutdown(self, children=(), keep=()):
         pass
 
 
@@ -62,7 +62,7 @@ class Desktop(unittest.TestCase):
     def close_window(self):
         for s in self.win.sessions:
             s.busy = False
-        with patch.object(studio.QMessageBox, "question", return_value=studio.QMessageBox.Yes):
+        with patch.object(self.win,"exit_choice",return_value=studio.QMessageBox.Discard):
             self.win.close()
 
     def wait(self, condition):
@@ -147,6 +147,15 @@ class Desktop(unittest.TestCase):
             for child in team:
                 self.assertEqual(json.loads(child.messages[-1][1]),dict(docs=1,updates=0,images=1,leaked=False))
                 self.assertFalse((w.sandbox_path(child)/"brief.txt").exists())
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Save):
+                self.assertTrue(w.close())
+            self.win = w = studio.Studio(self.base,studio.Runtime,Silent,discover=False)
+            parent,other = w.sessions[:2]
+            other.folder = str(self.base/"1")
+            team = w.children_of(parent)
+            w.run(team[0],"check inherited files")
+            self.wait(lambda:not team[0].busy)
+            self.assertEqual(json.loads(team[0].messages[-1][1]),dict(docs=1,updates=0,images=1,leaked=False))
             w.run(other,"check inherited files")
             self.wait(lambda:not other.busy)
             self.assertEqual(json.loads(other.messages[-1][1]),dict(docs=0,updates=0,images=0,leaked=False))
@@ -370,6 +379,54 @@ class Desktop(unittest.TestCase):
         self.reply(child,"final",text="continued")
         self.assertEqual([r["task"] for r in w.runtime.messages[-1]["reports"]],["fresh","continue"])
 
+    def test_keep_restores_child_context_for_parent_reuse_and_merge(self):
+        w,parent = self.win,self.win.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(parent,{"delegate_tasks":"auto","editor":"auto"})
+            w.run(parent,"start trio")
+            self.wait(lambda:not parent.busy)
+            team = w.children_of(parent)
+            self.assertEqual(len(team),3)
+            writer = team[1]
+            w.memory.put(writer,"Agent","Keep this writer note")
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Save):
+                self.assertTrue(w.close())
+            self.win = w = studio.Studio(self.base,studio.Runtime,Silent,discover=False)
+            restored = w.children_of(w.active)
+            self.assertEqual([c.id for c in restored],[c.id for c in team])
+            self.assertTrue(all(c.status=="Ready" and not c.requests for c in restored))
+            self.assertTrue(all(c.agent in w.roster.muted for c in restored))
+            self.assertIn("writer note",w.memory.recall(restored[1],"writer"))
+            w.run(w.active,"reuse trio")
+            self.wait(lambda:not w.active.busy)
+            self.assertTrue(all(c.messages[-1]==["Cline","Context found"] for c in restored))
+            w.select(w.sessions.index(restored[1]))
+            with patch.object(studio.MergeReview,"exec_",return_value=1):
+                w.merge_button.click()
+                self.wait(lambda:not w.file_job)
+            self.assertEqual((w.sandbox_path(parent)/"continuity.txt").read_text(),"private change")
+
+    def test_keep_stops_running_and_queued_children_without_resuming(self):
+        w,parent = self.win,self.win.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(parent,{"delegate_tasks":"auto"})
+            w.run(parent,"delegate example")
+            self.wait(lambda:len(w.sessions)==4 and w.sessions[2].requests)
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Save):
+                self.assertTrue(w.close())
+            self.win = w = studio.Studio(self.base,studio.Runtime,Silent,discover=False)
+            self.assertIsNone(w.runtime.worker)
+            self.assertEqual(len(w.open_children(w.active)),2)
+            self.assertTrue(all(not (s.busy or s.queued or s.requests or s.batch) for s in w.sessions))
+            w.run(w.active,"reuse trio")
+            self.wait(lambda:not w.active.busy)
+            self.assertEqual(len(w.children_of(w.active)),3)
+            self.assertEqual([c.turn for c in w.children_of(w.active)],[2,1,1])
+
     def test_exit_retires_running_and_queued_children_but_keeps_parent(self):
         w = self.win
         a = w.active
@@ -382,14 +439,15 @@ class Desktop(unittest.TestCase):
             child,queued = w.sessions[2:]
             w.memory.put(a,"Agent","Keep the parent note")
             w.memory.put(child,"Agent","Delete the temporary note")
-            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No):
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Cancel):
                 self.assertFalse(w.close())
             self.assertTrue(child.requests)
-            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.Yes):
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Discard):
                 self.assertTrue(w.close())
         self.win = reopened = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
         self.assertEqual([x.agent for x in reopened.sessions],[1,2])
         self.assertEqual(reopened.active.id,a.id)
+        self.assertFalse(reopened.sandbox_path(reopened.active).exists())
         self.assertTrue(reopened.active.messages)
         self.assertFalse(reopened.runtime.messages)
         self.assertIn("parent note",reopened.memory.recall(reopened.active,"parent"))
@@ -2228,6 +2286,68 @@ class Desktop(unittest.TestCase):
         self.assertEqual(dialog.selected(),["Add","Update","Delete"])
         dialog.close()
 
+    def test_close_choice_buttons_and_cancel(self):
+        box = studio.QMessageBox
+        for button in (box.Cancel,box.Save,box.Discard):
+            studio.QTimer.singleShot(20,lambda:QApplication.activeModalWidget().button(button).click())
+            self.assertEqual(self.win.exit_choice(True),button)
+
+    def test_keep_inactive_sandbox_and_cleanup_temporary_checkpoint(self):
+        w = self.win
+        old = studio.Session(w.active.folder,agent=w.active.agent)
+        old.messages = [["You","older session"]]
+        old.save(w.history_dir)
+        w.history_item(old)
+        path = w.sandbox_path(old)
+        path.mkdir(parents=True)
+        (path/"early.txt").write_text("saved before ready")
+        point = self.base/"sandbox-state"/old.id/"point-sample"
+        point.mkdir(parents=True)
+        w.run(w.active,"newer session")
+        self.reply(w.active,"final",text="done")
+        with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Save):
+            self.assertTrue(w.close())
+        self.assertFalse(point.exists())
+        self.win = restored = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
+        self.assertEqual(restored.active.id,w.active.id)
+        restored.restore(restored.items[old.id])
+        self.assertTrue(restored.active.sandboxed)
+        self.assertEqual((restored.sandbox_path(restored.active)/"early.txt").read_text(),"saved before ready")
+
+    def test_keep_sandbox_across_restart_and_merge_with_sdk(self):
+        w, s = self.win,self.win.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        source = Path(s.folder)/"example.txt"
+        source.write_text("original")
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.run(s,"hello")
+            self.wait(lambda:not s.busy)
+            sandbox = w.sandbox_path(s)
+            (sandbox/"example.txt").write_text("private")
+            baseline = self.base/"sandbox-state"/(s.id+".json")
+            before = baseline.read_bytes()
+            w.memory.snapshot(s,{"example.txt":"revision"})
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Save):
+                self.assertTrue(w.close())
+            self.assertTrue(sandbox.is_dir())
+            self.assertEqual(baseline.read_bytes(),before)
+            self.assertEqual(source.read_text(),"original")
+            self.win = w = studio.Studio(self.base,studio.Runtime,Silent,discover=False)
+            self.assertEqual(w.active.id,s.id)
+            self.assertTrue(w.active.sandboxed)
+            self.assertTrue(w.memory.pending(s.id))
+            self.assertTrue(w.merge_button.isEnabled())
+            self.assertFalse(w.active.busy)
+            w.run(w.active,"prior context")
+            self.wait(lambda:not w.active.busy)
+            self.assertIn("Context found",w.log.toPlainText())
+            self.assertEqual((sandbox/"example.txt").read_text(),"private")
+            with patch.object(studio.MergeReview,"exec_",return_value=1):
+                w.merge_button.click()
+                self.wait(lambda:not w.file_job)
+            self.assertEqual(source.read_text(),"private")
+
     def test_merge_end_and_reopen_with_sdk(self):
         w, s = self.win, self.win.active
         w.runtime = studio.Runtime(self.base,w)
@@ -2252,7 +2372,7 @@ class Desktop(unittest.TestCase):
             self.wait(lambda: not s.busy)
             self.assertIn("Context found",w.log.toPlainText())
             self.assertEqual((sandbox/"new.txt").read_text(),"first")
-            with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No):
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Cancel):
                 self.assertFalse(w.close())
             self.assertTrue(sandbox.exists())
             self.close_window()

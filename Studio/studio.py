@@ -25,7 +25,7 @@ from permissions import EXTRA, HOST, KINDS, MANUAL
 from startup import TITLE, Ollama, can_start, focus_window
 from engine_menu import EngineDialog
 from identity import set_taskbar_identity, shell_icon
-from workspaces import MergeReview, discard, forget_copy
+from workspaces import MergeReview, discard, forget_copy, keep_copy
 from memory import Memory, command, project_save_requested, project_summary
 from memory_dialog import MemoryDialog
 from actions import COMPLETED, describe
@@ -188,7 +188,7 @@ class Studio(QWidget):
         self.decoding.connect(self.begin_decode)
         self.detected.connect(self.interrupt_speech)
         self.load_history()
-        self.memory.reconcile(data, self.roster.numbers)
+        self.memory.reconcile(data, {s.agent for s in self.sessions})
         self.select(0)
         if self.roster.legacy:
             self.save_roster()
@@ -696,7 +696,7 @@ class Studio(QWidget):
         return [c for c in self.sessions if c.parent_id==s.id]
 
     def open_children(self,parent):
-        return [c for c in self.children_of(parent) if c.sandboxed]
+        return [c for c in self.children_of(parent) if c.reusable_child]
 
     def deletion_targets(self,parent,req):
         if (parent.parent_id or parent.mode!="act" or parent.batch or parent.stopping or
@@ -875,7 +875,7 @@ class Studio(QWidget):
         self.performance.show_turn(s.performance)
         parent = self.parent_session(s)
         child_busy = any(c.busy or c.queued for c in self.children_of(s))
-        locked = s.queued or bool(s.parent_id and (not parent or not s.sandboxed or
+        locked = s.queued or bool(s.parent_id and (not parent or not s.reusable_child or
                       (parent.busy and not s.busy)))
         listening = bool(self.recording)
         speaker = next((i for i, agent in enumerate(self.sessions) if agent.agent == self.speaking), None)
@@ -1057,16 +1057,39 @@ class Studio(QWidget):
         records = history(self.history_dir)
         self.roster = Roster(self.history_dir.parent/"agents.json", records)
         self.retired_children = {s.id for s in records if s.parent_id}
+        by_id = {s.id:s for s in records}
+        children = []
+        numbers = set(self.roster.numbers)
+        for sid,muted in self.roster.kept_children.items():
+            child = by_id.get(sid)
+            if not child or not child.parent_id or not child.agent or child.agent in numbers:
+                continue
+            parent = by_id.get(child.parent_id)
+            if not parent or parent.parent_id or parent.agent!=child.parent_agent:
+                continue
+            if child.outcome!="Archived":
+                child.outcome = "Ready"
+            children.append(child)
+            numbers.add(child.agent)
+            if muted:
+                self.roster.muted.add(child.agent)
+            self.retired_children.discard(sid)
         latest = {}
         self.items = {}
         for s in reversed(records):
-            if s.parent_id:
+            if s.id in self.retired_children:
                 continue
-            latest[s.agent] = s
+            if not s.parent_id:
+                latest[s.agent] = s
             self.history_item(s)
+        # The last active parent can be an older conversation reopened from history.
+        for child in children:
+            if child.reusable_child:
+                latest[child.parent_agent] = by_id[child.parent_id]
         for number in sorted(self.roster.numbers):
             folder = str(APP.parent/"task") if number == 1 else ""
             self.sessions.append(latest.get(number) or Session(folder, agent=number))
+        self.sessions.extend(children)
 
 
     def save_roster(self):
@@ -1130,7 +1153,7 @@ class Studio(QWidget):
         if owner.id == sid:
             self.select(index)
             return
-        if owner.busy or any(c.sandboxed or c.queued or c.busy for c in self.children_of(owner)):
+        if owner.busy or any(c.reusable_child or c.queued or c.busy for c in self.children_of(owner)):
             self.recent.setCurrentItem(self.items.get(self.active.id))
             self.footer.setText(f"{owner.name} is working. Wait for it to finish before reopening this chat.")
             return
@@ -1291,6 +1314,7 @@ class Studio(QWidget):
             if key[0]==sid:
                 self.pending_summaries.pop(key)
         self.roster.legacy.pop(sid, None)
+        self.roster.kept_children.pop(sid,None)
         item = self.items.pop(sid)
         self.recent.takeItem(self.recent.row(item))
         self.audio = deque(row for row in self.audio if row.sid != sid)
@@ -1541,7 +1565,7 @@ class Studio(QWidget):
                       memory=notes, skills=self.agent_skills(s), learn=learn, pending=pending, **self.tool_options(s),
                       parentId=s.parent_id, **self.model_budget(s), assignment=assignment,
                       mode=s.mode, model=s.model, attachments=attachments, profile=True,
-                      streamText=True, streamSpeech=s.sentences is not None, recentOnly=s.recent_only)
+                      streamText=True, recentOnly=s.recent_only)
 
     def delegate(self,parent,msg):
         if parent.stopping:
@@ -2188,6 +2212,24 @@ class Studio(QWidget):
         self.play_next()
         self.render()
 
+    def exit_choice(self, children):
+        box = QMessageBox(QMessageBox.Question,"Close Studio?",
+                          "Keep working copies for your saved chats?",
+                          QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,self)
+        box.button(QMessageBox.Save).setText("Keep sandboxes")
+        box.button(QMessageBox.Discard).setText("Discard sandboxes")
+        detail = ("Closing stops all agents. Keep reopens each chat with its working files. "
+                  "Discard deletes unmerged changes from all chats. Neither option changes your project.")
+        if children:
+            detail += ("\n\nKeep also restores child agents idle with their parent links and private notes. "
+                       "Discard removes child chats, files and private notes.")
+        box.setInformativeText(detail)
+        box.setDefaultButton(QMessageBox.Save)
+        box.setEscapeButton(QMessageBox.Cancel)
+        choice = box.exec_()
+        box.deleteLater()
+        return choice
+
     def closeEvent(self, event):
         if self.memory is None:
             super().closeEvent(event)
@@ -2198,15 +2240,21 @@ class Studio(QWidget):
         data = self.history_dir.parent
         children = self.retired_children | {s.id for s in self.sessions if s.parent_id}
         ids = set(self.items) | {s.id for s in self.sessions} | children
+        keep = True
         if children or any(s.busy for s in self.sessions) or any((data/"sandboxes"/sid).exists() for sid in ids):
-            detail = ("Temporary child agents, their chats and private memory will be removed. "
-                      "Parent chats and completed reports are kept. " if children else "Chat history is kept. ")
-            if QMessageBox.question(self, "Close Studio and discard unmerged work?",
-                    "Closing stops all agents and deletes all chat sandboxes, including unmerged changes. "
-                    +detail+"Files merged into the project are kept. Close anyway?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            choice = self.exit_choice(children)
+            if (choice not in (QMessageBox.Save,QMessageBox.Discard) or self.deleting or self.file_job
+                    or any(s.parent_id and s.id not in children for s in self.sessions)):
                 event.ignore()
                 return
+            keep = choice == QMessageBox.Save
+        retained = {s.id:s.agent in self.roster.muted for s in self.sessions if keep and s.parent_id}
+        if children:
+            self.roster.kept_children = retained
+            if not self.save_roster():
+                event.ignore()
+                return
+        children.difference_update(retained)
         if self.cancel_recording:
             self.cancel_recording.set()
         self.whisper.stop()
@@ -2215,23 +2263,18 @@ class Studio(QWidget):
             self.speech.shutdown()
         self.memory_timer.stop()
         failures = []
-        # The confirmation dialog runs a nested event loop. Include children
-        # created while it was open, and ignore any late worker events.
+        # Ignore late worker events after the close decision.
         self.runtime.event.disconnect(self.receive)
         self.pending_summaries.clear()
-        children.update(s.id for s in self.sessions if s.parent_id)
-        ids.update(children)
         for s in self.sessions:
             if s.batch:
                 self.add(s,"Studio","Delegation stopped when Studio closed. Start a new assignment to continue.")
                 self.save(s)
         try:
-            self.runtime.shutdown(children)
+            self.runtime.shutdown(children,retained)
         except OSError as exc:
             failures.append(str(exc))
         retired = not failures
-        if children:
-            self.save_roster()
         for sid in ids:
             try:
                 if sid in children:
@@ -2243,6 +2286,9 @@ class Studio(QWidget):
                 if not ((data/"sandboxes"/sid).exists() or (data/"sandbox-state"/(sid+".json")).exists()
                         or any(s.id == sid for s in self.sessions)):
                     continue
+                if keep:
+                    keep_copy(data,sid)
+                    continue
                 if self.memory:
                     self.memory.discard(sid)
                 discard(data, sid)
@@ -2250,7 +2296,7 @@ class Studio(QWidget):
             except (OSError, ValueError, sqlite3.Error) as exc:
                 failures.append(str(exc))
         for child in self.sessions:
-            if child.parent_id:
+            if child.id in children:
                 try:
                     self.memory.delete_agent(child.agent)
                 except sqlite3.Error as exc:
