@@ -184,9 +184,31 @@ class SDK(unittest.TestCase):
         self.assertFalse(self.take("activity",a)["failed"])
         self.assertIn("sample.txt",self.take("final",a)["text"])
 
+    def test_research_privacy_before_approval(self):
+        a = uuid.uuid4().hex
+        examples = [("web_search",dict(query="password=private-sample")),
+                    ("search_papers",dict(query="api_key=private-sample")),
+                    ("fetch_web_content",dict(requests=[dict(url="https://public.test/?token=private-sample",
+                                                           prompt="read")]))]
+        for turn,(name,args) in enumerate(examples,1):
+            self.send(a,turn=turn,extras=["search_papers"],prompt="probe document "+json.dumps(
+                dict(name=name,arguments=args)))
+            if turn==1:
+                self.take("ready",a)
+            notice = self.take("research_blocked",a)
+            self.assertNotIn("private-sample",json.dumps(notice))
+            self.take("final",a)
+        self.send(a,turn=4,prompt="probe document "+json.dumps(
+            dict(name="web_search",arguments={"query":"example.org"})))
+        req = self.take("approval",a)
+        self.assertTrue(req["reviewReason"])
+        self.send(a,"answer",turn=4,token=req["token"],approve=True,automatic=True)
+        self.take("research_blocked",a)
+        self.take("final",a)
+
     def test_public_fetch_executor(self):
         a = uuid.uuid4().hex
-        for turn,path in enumerate(("redirect","private","mixed","loopback","loop"),1):
+        for turn,path in enumerate(("redirect","private","mixed","loopback","loop","sensitive"),1):
             with self.subTest(path=path):
                 args = dict(requests=[dict(url="https://public.test/"+path,prompt="Summarize")])
                 self.send(a,turn=turn,prompt="probe document "+json.dumps(
@@ -194,12 +216,17 @@ class SDK(unittest.TestCase):
                 if turn == 1:
                     self.take("ready",a)
                 req = self.take("approval",a)
+                self.assertTrue(req["reviewReason"])
                 self.send(a,"answer",turn=turn,token=req["token"],approve=True)
+                if turn==1:
+                    self.take("online_used",a)
                 self.assertEqual(self.take("activity",a)["failed"],path!="redirect")
                 reply = self.take("final",a)["text"]
                 if path=="redirect":
                     self.assertIn("public page marker",reply)
                     self.assertNotIn("hidden script",reply)
+                elif path=="sensitive":
+                    self.assertIn("sensitive",reply.lower())
                 else:
                     self.assertIn("redirect" if path=="loop" else "public",reply.lower())
 
@@ -1070,6 +1097,8 @@ class SDK(unittest.TestCase):
             self.assertEqual(req["tool"], "web_search")
             self.assertEqual(req["input"], {"query": "tides & moons"})
             self.send(a, "answer", turn=turn, token=req["token"], approve=True)
+            if turn==1:
+                self.take("online_used",a)
             sources = self.take("sources", a)
             self.assertEqual(sources["links"], [{"title": "Moon & tide", "url": "https://example.org/tides"}])
             self.assertFalse(self.take("activity", a)["failed"])
@@ -1089,8 +1118,68 @@ class SDK(unittest.TestCase):
         self.take("ready", a)
         req = self.take("approval", a)
         self.send(a, "answer", token=req["token"], approve=True)
+        self.take("online_used",a)
         self.assertTrue(self.take("activity", a)["failed"])
         self.assertEqual(self.take("final", a)["text"], "Search calls 1. No results.")
+
+    def test_batch_lookup_before_edit_already_needs_review(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="paired research and edit")
+        folder = Path(self.take("ready",a)["sandbox"])
+        lookup = self.take("approval",a)
+        self.assertEqual(lookup["tool"],"web_search")
+        self.send(a,"answer",token=lookup["token"],approve=True,automatic=True)
+        edit = self.take("approval",a)
+        self.assertIn("queued",edit["reviewReason"])
+        self.send(a,"answer",token=edit["token"],approve=False)
+        self.take("online_used",a)
+        self.take("sources",a)
+        self.take("activity",a)
+        self.take("final",a)
+        self.assertFalse((folder/"queued.txt").exists())
+
+    def test_online_research_forces_shell_review_across_turns(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="probe document "+json.dumps(dict(name="search_papers",
+                  arguments={"query":"weather"})),extras=["search_papers"],allowShell=True)
+        self.take("ready",a)
+        req = self.take("approval",a)
+        self.send(a,"answer",token=req["token"],approve=True,automatic=True)
+        self.take("online_used",a)
+        self.take("sources",a)
+        self.assertFalse(self.take("activity",a)["failed"])
+        self.take("final",a)
+        self.send(a,turn=2,prompt="request shell",allowShell=True)
+        req = self.take("approval",a)
+        self.assertIn("online",req["reviewReason"])
+        self.send(a,"answer",turn=2,token=req["token"],approve=False)
+        self.take("final",a)
+
+    def test_fetch_protects_edits_and_stale_auto_approval_cannot_write(self):
+        a = uuid.uuid4().hex
+        args = dict(requests=[dict(url="https://public.test/",prompt="read")])
+        self.send(a,prompt="probe document "+json.dumps(dict(name="fetch_web_content",arguments=args)))
+        folder = Path(self.take("ready",a)["sandbox"])
+        self.send(a,"answer",token=self.take("approval",a)["token"],approve=True)
+        self.take("online_used",a)
+        self.take("activity",a)
+        self.take("final",a)
+        self.send(a,turn=2,prompt="write test protected.txt")
+        req = self.take("approval",a)
+        self.assertIn("online",req["reviewReason"])
+        self.send(a,"answer",turn=2,token=req["token"],approve=True,automatic=True)
+        self.assertTrue(self.take("activity",a)["failed"])
+        retry = self.take("approval",a)
+        self.assertNotEqual(req["token"],retry["token"])
+        self.send(a,"answer",turn=2,token=retry["token"],approve=False)
+        self.take("final",a)
+        self.assertFalse((folder/"protected.txt").exists())
+        self.send(a,turn=3,prompt="write test protected.txt")
+        manual = self.take("approval",a)
+        self.send(a,"answer",turn=3,token=manual["token"],approve=True,automatic=False)
+        self.assertFalse(self.take("activity",a)["failed"])
+        self.take("final",a)
+        self.assertEqual((folder/"protected.txt").read_text(),"private change")
 
     def test_shutdown_forgets_child_context_and_preserves_parent(self):
         parent,child = uuid.uuid4().hex,uuid.uuid4().hex

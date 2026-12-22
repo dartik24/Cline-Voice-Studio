@@ -123,6 +123,7 @@ class Session:
         self.outcome = ""
         self.legacy = False
         self.auto_approve = {}
+        self.used_online = False
         self.id = uuid.uuid4().hex
         self.folder = folder
         self.model = model
@@ -221,7 +222,7 @@ class Session:
     def save(self, folder):
         data = {key: getattr(self, key) for key in ("id", "agent", "legacy", "folder", "model", "mode",
                                                     "messages", "action_details", "ready", "turn", "sandboxed",
-                                                    "recent_only", "recent_used", "context_size",
+                                                    "recent_only", "recent_used", "context_size", "used_online",
                                                     "used", "limit", "estimated", "parent_id", "parent_agent", "outcome")}
         data["updated"] = time.time()
         path = folder/(self.id + ".json")
@@ -254,6 +255,20 @@ class Session:
         if isinstance(details,dict):
             session.action_details = {i:details[str(i)] for i,(role,_) in enumerate(session.messages)
                                       if role=="Studio" and isinstance(details.get(str(i)),str)}
+        if "used_online" in data:
+            session.used_online = data["used_online"] is True
+        else:
+            # Pre-flag histories only record tool use through Studio's action rows.
+            labels = {"Searched the web","Fetched web content","Search the web","Fetch web content",
+                      "Search papers","Verify citation","Citation graph","Research timeline","Literature matrix"}
+            for role,text in session.messages:
+                if role not in ("Studio","Web results"):
+                    continue
+                title,_,status = text.partition("   /   ")
+                if role=="Web results" or (status in ("Approved","Auto-approved")
+                                          and title.removesuffix(" failed") in labels):
+                    session.used_online = True
+                    break
         session.mode = data["mode"]
         session.turn = data["turn"]
         session.ready = data["ready"]

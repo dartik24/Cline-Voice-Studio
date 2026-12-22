@@ -1,5 +1,5 @@
 // Fixed Crossref endpoints and tool-free requests to confirmed local Ollama models.
-const papers=new Set(["search_papers","research_timeline","literature_matrix","citation_graph","verify_citation"]);
+import {papers,blockedReason,sensitiveTarget} from "./research.mjs";
 export const networkTools=new Set([...papers,"agent_consult","model_compare","model_benchmark","inference_monitor"]);
 
 async function json(url,signal,body,timeout=15000) {
@@ -17,6 +17,7 @@ async function json(url,signal,body,timeout=15000) {
 }
 
 async function academic(s,name,{doi,query},signal,send) {
+  if (sensitiveTarget(doi ?? query)) throw Error(blockedReason);
   const url=new URL("https://api.crossref.org/works");
   if (doi) url.pathname+="/"+encodeURIComponent(doi);
   else {

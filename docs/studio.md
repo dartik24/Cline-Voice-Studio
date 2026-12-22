@@ -213,11 +213,19 @@ Studio allows 64 KiB of global note text as stored, excluding SQLite metadata an
 
 Ask an agent to search the web for a topic. In either Plan or Act mode, the local model can call **Search the web**. Review the query and click **Approve once**, or set automatic approval in **Tools and approvals**. The query goes to DuckDuckGo over HTTPS. No API key or browser is required. Keep private information out of queries.
 
+Studio checks outgoing research requests locally for every agent, including children.
+
+- **Automatic approval** applies only to ordinary web and academic search terms up to 120 characters, and only when enabled. Longer queries within the tool's input limit, code, links and unusual text require review.
+- **Approve once** is always required for **Fetch web content**, **Verify citation** and **Citation graph**. Check every URL in a batch or the DOI being sent to Crossref. Saved auto-approval settings cannot skip this step.
+- **Blocked requests** include recognized credentials, private keys, common local paths, private IP addresses and likely encoded secrets. Studio checks redirects before connecting and omits the flagged text from the block notice. Try a general search without private details.
+
+These pattern checks can miss confidential names and facts written in ordinary language. Keep searches on **Ask first** when working with private material. Global commands can still send data outside these research tools.
+
 Studio shows up to five result titles and links in the chat and returns the snippets to the model. These links are search results, not a record of pages read. In Act mode the separate **Fetch web content** tool can open a known URL for closer review. If the service is unavailable or blocks the request, Studio reports the failed search to the model.
 
 **Fetch web content** accepts public HTTP and HTTPS destinations only. Studio blocks local and private addresses, including loopback and link-local services. It checks all returned DNS addresses when connecting and repeats the checks on each redirect, up to four redirects. A hostname may pass the approval screen and then fail if it resolves to a private address. These limits apply to the fetch tool. They do not restrict your local Ollama connection or a separately approved Windows shell.
 
-Review the entire URL, including query parameters, before approving. A public site can receive sensitive data in a URL. Leave web tools on **Ask first** when working with private material.
+Review the entire URL, including query parameters, before approving. A public site can receive sensitive data in a URL.
 
 ## Agent tools
 
@@ -268,6 +276,16 @@ The token counts are rough estimates based on text length. Actual usage varies b
 5. **Save** applies all changes together. It resolves matching pending requests in this chat immediately. Other agents keep their existing review prompts. Running operations can finish. **Reset shown approvals** clears automatic choices and overrides for the filtered tools without changing which tools are enabled.
 
 Window capture, checkpoint restore, agent consultation, model comparison and benchmarking always require your approval. The optional tools that run code or use Git also require **Global commands** and a separate approval each time.
+
+### Protection after online research
+
+You can enable automatic searches, edits and global commands together. **Tools / Protected** appears when a chat starts a web search, a page fetch or a Crossref lookup. This covers paper searches, citation verification, citation graphs, research timelines and literature matrices. An attempted lookup counts even if the service fails. Rejected requests and requests blocked before dispatch do not count.
+
+- **Approve once** is required for each global command request, file edit, patch and other file change, including directory creation, wheel installation, checkpoints and generated files. Check every command in a batch. Read-only operations keep their normal settings. **Auto reads** for sandbox commands covers listing folders and inspecting paths.
+- Children inherit protection from their parent and still cannot run global commands. If a child uses an online tool, its own edits need approval immediately. When its report reaches the parent, the parent and other children are protected too. Independent chats are unaffected.
+- Protection stays with the saved chat across restarts, model switches and permission changes. Start a new chat to use your usual approval settings again. Reopening a protected chat restores its restrictions.
+
+Studio can ask in advance when a change is queued behind a lookup or delegation in the same batch. It tracks its own online research tools. It cannot detect arbitrary network traffic inside a shell command or external program. See [Web search](#web-search) for the checks applied to outgoing requests.
 
 ## Inspecting actions
 

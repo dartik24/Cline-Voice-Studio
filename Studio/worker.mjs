@@ -1,5 +1,6 @@
 // Local Cline runtime. The only client is the parent app over stdio.
 import {webSearch} from "./web_search.mjs";
+import {researchPolicy,blockedReason,beginResearch} from "./research.mjs";
 import {documentNames,documentTools} from "./documents.mjs";
 import {createInterface} from "node:readline";
 import {readFile,stat} from "node:fs/promises";
@@ -269,9 +270,24 @@ function guardedExecutors(s) {
     },
     webFetch(url,prompt,ctx) {
       check(ctx,"fetch_web_content",{requests:[{url,prompt}]});
+      beginResearch(s,ctx.toolCallId,url,send);
       return fetchPublicPage(url,prompt,ctx.signal);
     }
   };
+}
+
+function onlineReview(s,{toolName:name,input}) {
+  const write = ["editor","apply_patch","run_commands"].includes(name) ||
+    ["write","restore","run"].includes(extra.get(name)?.kind) ||
+    (name==="sandbox_command" && !["list","stat"].includes(input.operation));
+  if (!write) return;
+  if (s.usedOnline || sessions.get(s.parentId)?.usedOnline)
+    return "After online research, global commands and file changes need approval.";
+  // The SDK can request approval for a batch before dispatching its first call.
+  if ([...s.approved.values()].some(call=>call.research))
+    return "Online research is queued. Review this action.";
+  if ([...s.approved.values()].some(call=>call.delegation))
+    return "A pending child report may contain online research. Review this action.";
 }
 
 function requestToolApproval(req) {
@@ -282,11 +298,17 @@ function requestToolApproval(req) {
     return deny(invalidInput(req.toolName));
   if (req.toolName==="load_skill" && !canLoad(s,req.input.name))
     return deny("Choose an available skill by name.");
+  const research = researchPolicy(req.toolName,req.input);
+  if (research?.blocked) {
+    send(s,"research_blocked",{tool:req.toolName,reason:blockedReason});
+    return deny(blockedReason);
+  }
   return new Promise(resolve => {
     const token = randomUUID();
-    s.requests.set(token, {resolve, req});
+    s.requests.set(token, {resolve, req, research});
     const sharedFiles = req.toolName==="delegate_tasks" ? s.uploads.map(file=>file.name) : undefined;
-    send(s, "approval", {token, tool:req.toolName, input:req.input,sharedFiles,description:extra.get(req.toolName)?.description});
+    send(s, "approval", {token, tool:req.toolName, input:req.input,sharedFiles,
+      reviewReason:research?.review || onlineReview(s,req),description:extra.get(req.toolName)?.description});
   });
 }
 
@@ -590,6 +612,7 @@ async function run(msg) {
   }
   if (s.parentId !== (msg.parentId || null)) throw Error("Session parent changed.");
   if (s.parentId) children.add(s.id);
+  s.usedOnline ||= msg.usedOnline===true;
   Object.assign(s, {mode:msg.mode==="chat" ? "act" : msg.mode, chatOnly:msg.mode==="chat",
                     recentOnly:msg.recentOnly===true,
                     profile:msg.profile===true, calls:0, delegatedTurn:!!s.parentId && msg.assignment!==false,
@@ -766,6 +789,7 @@ async function handle(msg) {
       }
       s.batch.finish({error:msg.error,retry:retry ? "No tasks started. Correct the request and try once more." : false});
     } else {
+      s.usedOnline ||= msg.usedOnline===true;
       s.batch.finish({reports:msg.reports,changes:"Child edits remain separate until the user reviews and merges them."});
     }
   } else if (msg.op === "tools") {
@@ -804,15 +828,27 @@ async function handle(msg) {
         return;
       }
     }
-    if (msg.approve === true) s.approved.set(entry.req.toolCallId,msg.token);
+    if (msg.approve === true && msg.automatic && entry.research?.review) {
+      send(s,"research_blocked",{tool:entry.req.toolName,reason:entry.research.review});
+      entry.resolve(deny(entry.research.review));
+      return;
+    }
+    if (msg.approve === true && msg.automatic && onlineReview(s,entry.req)) {
+      // A lookup may have started while the automatic answer was in transit.
+      send(s,"activity",{tool:entry.req.toolName,token:msg.token,failed:true});
+      entry.resolve(requestToolApproval(entry.req));
+      return;
+    }
+    if (msg.approve === true) s.approved.set(entry.req.toolCallId,{
+      token:msg.token,research:entry.research,delegation:entry.req.toolName==="delegate_tasks"
+    });
     if (msg.approve===true && extra.has(entry.req.toolName)) {
       s.extraAnswers.set(entry.req.toolCallId,{name:entry.req.toolName,input:entry.req.input,payload:msg.payload});
       const kind = extra.get(entry.req.toolName).kind;
       if (["write","restore","run"].includes(kind)) s.wrote=true;
-      if (["capture","manual"].includes(kind) || ["search_papers","verify_citation","citation_graph",
-          "research_timeline","literature_matrix"].includes(entry.req.toolName)) s.web=true;
+      if (["capture","manual"].includes(kind)) s.web=true;
     }
-    if (msg.approve === true && ["web_search","fetch_web_content"].includes(entry.req.toolName)) s.web = true;
+    if (msg.approve === true && entry.research) s.web = true;
     if (msg.approve === true && (["run_commands","editor","apply_patch"].includes(entry.req.toolName) ||
         (entry.req.toolName === "sandbox_command" && entry.req.input.operation === "install_wheel"))) s.wrote = true;
     if (msg.approve === true && entry.req.toolName === "run_commands") {
@@ -863,7 +899,7 @@ host.subscribe(({type,payload}) => {
   }
   if (type !== "agent_event" || e.type !== "content_end" || e.contentType !== "tool"
       || e.parentAgentId || !s.approved.has(e.toolCallId)) return;
-  const token = s.approved.get(e.toolCallId);
+  const {token} = s.approved.get(e.toolCallId);
   s.approved.delete(e.toolCallId);
   const outputs = Array.isArray(e.output) ? e.output : [e.output];
   const failed = Boolean(e.error) || outputs.some(item =>

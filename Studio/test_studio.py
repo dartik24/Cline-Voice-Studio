@@ -1555,6 +1555,169 @@ class Desktop(unittest.TestCase):
             self.wait(lambda:not s.busy)
             self.assertIn("rejected",s.messages[-1][1].lower())
 
+    def test_online_use_overrides_command_preferences_at_every_scope(self):
+        s = self.win.active
+        shell,search = "run_commands","web_search"
+        for via_search in ("global","agent","chat"):
+            for via_shell in ("global","agent","chat"):
+                with self.subTest(search=via_search,shell=via_shell):
+                    scopes = {shell:via_shell,search:via_search}
+                    defaults = {t for t,v in scopes.items() if v=="global"}
+                    settings = {t:"auto" if v=="agent" else "inherit" for t,v in scopes.items()}
+                    settings["sandbox_command"] = "auto"
+                    s.auto_approve = {t:True for t,v in scopes.items() if v=="chat"}
+                    s.used_online = False
+                    self.assertEqual(studio.allowed(s,defaults,settings),{shell,search,"sandbox_command"})
+                    s.used_online = True
+                    self.assertEqual(studio.allowed(s,defaults,settings),{search,"sandbox_command"})
+                    s.auto_approve[search] = False
+                    self.assertNotIn(shell,studio.allowed(s,defaults,settings))
+                    settings[search] = "off"
+                    s.auto_approve[search] = True
+                    self.assertNotIn(shell,studio.allowed(s,defaults,settings))
+
+    def test_online_command_review_follows_chat_across_turns_and_restart(self):
+        w = self.win
+        a,b = w.sessions
+        w.set_tools(a,{"run_commands":"auto","web_search":"auto"})
+        w.set_tools(b,{"run_commands":"auto","web_search":"ask"})
+        w.run(a,"research")
+        self.reply(a,"approval",token="first",tool="run_commands",input={"commands":["echo test"]})
+        self.assertTrue(w.runtime.messages[-1]["automatic"])
+        self.reply(a,"approval",token="web",tool="web_search",input={"query":"research"})
+        self.assertTrue(w.runtime.messages[-1]["automatic"])
+        self.reply(a,"online_used")
+        self.reply(a,"approval",token="cmd",tool="run_commands",input={"commands":["echo test"]})
+        w.set_tools(a,{"run_commands":"auto","web_search":"off"},overrides={"run_commands":True})
+        self.assertIn("cmd",a.requests)
+        w.answer(False)
+        self.reply(a,"final",text="done")
+        self.close_window()
+        self.win = w = studio.Studio(self.base,FakeRuntime,Silent,discover=False)
+        a,b = w.sessions
+        w.run(a,"continue")
+        self.assertTrue(w.runtime.messages[-1]["usedOnline"])
+        self.reply(a,"approval",token="cmd",tool="run_commands",input={"commands":["echo test"]})
+        self.assertIn("cmd",a.requests)
+        w.answer(True)
+        self.assertTrue(w.runtime.messages[-1]["approve"])
+        self.assertFalse(w.runtime.messages[-1]["automatic"])
+        self.assertEqual(w.runtime.messages[-1]["token"],"cmd")
+        self.reply(a,"final",text="done")
+        w.new()
+        self.assertFalse(w.active.used_online)
+        self.assertIn("run_commands",studio.allowed(w.active,w.defaults,w.tool_settings(w.active)))
+        w.run(b,"separate task")
+        self.reply(b,"approval",token="ask",tool="web_search",input={"query":"research"})
+        w.select(1)
+        w.answer(False)
+        self.reply(b,"research_blocked",reason="Blocked")
+        self.reply(b,"approval",token="other",tool="run_commands",input={"commands":["echo test"]})
+        self.assertFalse(b.requests)
+        self.assertTrue(w.runtime.messages[-1]["approve"])
+
+    def test_child_online_report_protects_parent_and_keeps_child_shell_disabled(self):
+        w = self.win
+        parent = w.active
+        w.set_tools(parent,{"run_commands":"auto","delegate_tasks":"ask","editor":"auto"})
+        w.run(parent,"assign")
+        self.reply(parent,"delegate",token="batch",tasks=["research"])
+        child = w.children_of(parent)[0]
+        self.assertFalse(w.tool_options(child)["allowShell"])
+        self.reply(child,"online_used")
+        self.assertFalse(parent.used_online)
+        self.reply(child,"approval",token="child-edit",tool="editor",input={"path":"a"})
+        self.assertIn("child-edit",child.requests)
+        w.select(w.sessions.index(child))
+        w.answer(False)
+        w.select(0)
+        self.reply(child,"final",text="report")
+        self.assertTrue(w.runtime.messages[-1]["usedOnline"])
+        self.assertTrue(parent.used_online)
+        self.reply(parent,"approval",token="cmd",tool="run_commands",input={"commands":["echo test"]})
+        self.assertIn("cmd",parent.requests)
+        self.assertFalse(w.tool_options(child)["allowShell"])
+        self.reply(parent,"approval",token="parent-edit",tool="editor",input={"path":"a"})
+        self.assertIn("parent-edit",parent.requests)
+
+    def test_online_session_protects_writes_and_new_children_but_allows_reads(self):
+        w,s = self.win,self.win.active
+        writes = ["editor","apply_patch","generate_preview","plot_data","sprite_sheet","checkpoint"]
+        settings = dict.fromkeys(writes+["sandbox_command","read_files","run_commands"],"auto")
+        settings["delegate_tasks"] = "ask"
+        w.set_tools(s,settings)
+        w.run(s,"review")
+        self.reply(s,"online_used")
+        self.assertIn("Protected",w.tools_button.text())
+        for t in writes:
+            self.reply(s,"approval",token=t,tool=t,input={})
+            self.assertIn(t,s.requests,t)
+        for op in ("mkdir","install_wheel","list","stat"):
+            self.reply(s,"approval",token=op,tool="sandbox_command",input={"operation":op,"path":"x"})
+            self.assertEqual(op in s.requests,op in ("mkdir","install_wheel"))
+        self.reply(s,"approval",token="read",tool="read_files",input={})
+        self.assertNotIn("read",s.requests)
+        w.set_tools(s,settings,overrides=dict.fromkeys(writes,True))
+        self.assertTrue(set(writes)<=s.requests.keys())
+        while s.requests:
+            w.answer(False)
+        self.reply(s,"delegate",token="batch",tasks=["write"])
+        child = w.children_of(s)[0]
+        self.assertTrue(w.runtime.messages[-1]["usedOnline"])
+        self.reply(child,"approval",token="edit",tool="editor",input={"path":"a"})
+        self.assertIn("edit",child.requests)
+
+    def test_legacy_chats_only_migrate_recorded_online_actions(self):
+        s = self.win.active
+        path = self.win.history_dir/(s.id+".json")
+        self.win.save(s)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        del data["used_online"]
+        for role,action,expected in [("Studio","Fetched web content   /   Approved",True),
+                                     ("Studio","Search papers   /   Auto-approved",True),
+                                     ("Studio","Search the web   /   Rejected",False),
+                                     ("Cline","Searched the web   /   Approved",False)]:
+            data["messages"] = [[role,action]]
+            studio.write_json(path,data)
+            self.assertEqual(studio.Session.load(path).used_online,expected)
+
+    def test_search_guard_in_dialog_follows_session_not_search_settings(self):
+        w = self.win
+        catalog = {t:dict(description=t) for t in ("run_commands","web_search")}
+        dialog = studio.AgentTools(w,w.active,catalog,{"run_commands":"auto"},{"web_search"})
+        shell = dialog.rows["run_commands"]
+        self.assertEqual(shell.effective.text(),"Auto-approve")
+        self.assertTrue(shell.chat.model().item(2).isEnabled())
+        w.run(w.active,"search")
+        self.reply(w.active,"online_used")
+        self.assertEqual(shell.effective.text(),"Always ask")
+        self.assertFalse(shell.chat.model().item(2).isEnabled())
+        dialog.rows["web_search"].chat.setCurrentText("Ask first")
+        self.assertEqual(shell.effective.text(),"Always ask")
+
+    def test_research_review_survives_auto_approval_and_settings_changes(self):
+        w,s = self.win,self.win.active
+        tools = {"fetch_web_content":"auto","search_papers":"auto","web_search":"auto"}
+        w.set_tools(s,tools)
+        w.run(s,"research")
+        self.reply(s,"approval",token="a",tool="search_papers",input={"query":"example.org"},
+                   reviewReason="Check the search terms.")
+        self.assertIn("a",s.requests)
+        self.assertIn("Check the search terms.",w.preview.toPlainText())
+        w.set_tools(s,tools,overrides={t:True for t in tools},defaults=set(tools))
+        self.assertIn("a",s.requests)
+        w.answer(True)
+        self.assertTrue(w.runtime.messages[-1]["approve"])
+        self.reply(s,"approval",token="b",tool="fetch_web_content",
+                   input={"requests":[{"url":"https://example.org","prompt":"read"}]})
+        self.assertIn("b",s.requests)
+        w.answer(False)
+        self.assertFalse(w.runtime.messages[-1]["approve"])
+        self.reply(s,"approval",token="c",tool="web_search",input={"query":"tides"})
+        self.assertTrue(w.runtime.messages[-1]["automatic"])
+        dialog = studio.AgentTools(w,s,{"fetch_web_content":dict(description="Fetch")},tools,set(tools))
+        self.assertEqual(dialog.rows["fetch_web_content"].effective.text(),"Always ask")
+
     def test_shell_auto_approval_confirmation(self):
         tool = "run_commands"
         session = self.win.active

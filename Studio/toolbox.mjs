@@ -7,6 +7,7 @@ import {extra} from "./tool_schema.mjs";
 import {restorePoint,withinWorkspace,validPath} from "./sandbox.mjs";
 import {project,indexed} from "./project_tools.mjs";
 import {onlineTool,embed,networkTools} from "./tool_network.mjs";
+import {papers,beginResearch} from "./research.mjs";
 
 const helper=fileURLToPath(new URL("./toolbox.py",import.meta.url));
 const budget = value=>Math.ceil(JSON.stringify(value).length/4);
@@ -93,6 +94,7 @@ export function expandedTools(s,available,send,acquire) {
           !withinWorkspace(s.config.cwd,name,input)) throw Error("Unavailable or changed tool request.");
       const stop=signal?AbortSignal.any([signal,s.controller.signal]):s.controller.signal;
       stop.throwIfAborted();
+      if (papers.has(name)) beginResearch(s,toolCallId,input.doi ?? input.query,send);
       const result=await dispatch(s,name,input,approval.payload,stop,send,acquire);
       stop.throwIfAborted();
       if (!available(s,name)) throw Error("Tool disabled during execution.");

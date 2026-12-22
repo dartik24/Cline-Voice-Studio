@@ -1,4 +1,5 @@
 // A local SDK tool for Ollama. Only the approved query goes to the search provider.
+import {beginResearch} from "./research.mjs";
 const endpoint = "https://html.duckduckgo.com/html/";
 const entities = {amp:"&", lt:"<", gt:">", quot:'"', apos:"'", nbsp:" "};
 
@@ -81,6 +82,8 @@ export function webSearch(session, send) {
         throw Error("Web search needs approval.");
       if (typeof query !== "string" || !query.trim() || query.length > 400)
         throw Error("Provide a search query between 1 and 400 characters.");
+      signal?.throwIfAborted();
+      beginResearch(session,toolCallId,query,send);
       const timeout = AbortSignal.timeout(10000);
       const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const turn = session.turn;

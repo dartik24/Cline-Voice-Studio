@@ -21,7 +21,7 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
 
 from engine import APP, DATA, DEFAULT_MODEL, CONTEXT_SIZES, Runtime, Session, Roster, history, write_json
 from permissions import AgentTools, TOOLS, READ_ONLY, allowed, load_defaults, tool_enabled
-from permissions import EXTRA, HOST, KINDS, MANUAL
+from permissions import EXTRA, HOST, KINDS, MANUAL, ONLINE_NOTICE, ONLINE_REVIEW
 from startup import Ollama, can_start, focus_window
 from engine_menu import EngineDialog
 from identity import TITLE, set_taskbar_identity, shell_icon
@@ -753,19 +753,25 @@ class Studio(QWidget):
             return
         owner = self.parent_session(self.active) or self.active
         settings = self.tool_settings(self.active)
-        tools = allowed(owner, self.defaults, settings)
+        protected = self.protected(self.active)
+        tools = allowed(owner, self.defaults, settings,protected=protected)
         self.tools_button.setEnabled(bool(self.catalog) and not self.deleting and not self.active.parent_id)
         if self.catalog:
             tools.intersection_update(self.catalog)
             enabled = sum(tool_enabled(name,settings) for name in self.catalog)
             self.tools_button.setText(f"Tools  {enabled}/{len(self.catalog)}")
-            automatic = ", ".join(TOOLS[t] for t in TOOLS if t in tools) or "None"
+            automatic = ", ".join(TOOLS[t]+(" (reads only)" if protected and t=="sandbox_command" else "")
+                                  for t in TOOLS if t in tools) or "None"
             self.tools_button.setToolTip(f"Tools and approvals / {self.active.name}\nAuto-approved tools: {automatic}")
             if self.active.parent_id:
                 self.tools_button.setText(f"Tools from Agent {self.active.parent_agent:02}")
                 self.tools_button.setToolTip("Edit permissions on the parent. Children cannot delegate or run global commands.")
         else:
+            self.tools_button.setText("Tools")
             self.tools_button.setToolTip("Waiting for the local Cline SDK tool list")
+        if protected:
+            self.tools_button.setText("Tools / Protected")
+            self.tools_button.setToolTip(ONLINE_NOTICE+"\n"+self.tools_button.toolTip())
 
     def agent_skills(self,s):
         owner = self.parent_session(s) if s.parent_id else s
@@ -794,6 +800,18 @@ class Studio(QWidget):
 
     def children_of(self,s):
         return [c for c in self.sessions if c.parent_id==s.id]
+
+    def protected(self,s):
+        return s.used_online or (self.parent_session(s) or s).used_online
+
+    def record_online_use(self,s):
+        if s.used_online:
+            return
+        s.used_online = True
+        self.save(s)
+        for dialog in self.findChildren(AgentTools):
+            if dialog.session is s:
+                dialog.refresh()
 
     def open_children(self,parent):
         return [c for c in self.children_of(parent) if c.reusable_child]
@@ -949,7 +967,10 @@ class Studio(QWidget):
             return
         if not tool_enabled(tool,settings) or (tool in HOST and not tool_enabled("run_commands",settings)):
             self.respond(s,token,False)
-        elif tool in allowed(self.parent_session(s) or s, self.defaults, settings):
+        elif self.protected(s) and (tool in ONLINE_REVIEW or
+                (tool=="sandbox_command" and req["input"].get("operation") not in ("list","stat"))):
+            req["reviewReason"] = ONLINE_NOTICE
+        elif not req.get("reviewReason") and tool in allowed(self.parent_session(s) or s, self.defaults, settings):
             self.respond(s, token, True, automatic=True)
 
     def select(self, index):
@@ -1043,6 +1064,7 @@ class Studio(QWidget):
                 elif req["tool"]=="rollback":
                     self.approve.setText("Restore files")
                 title = {"web_search":"Search the web using DuckDuckGo",
+                         "fetch_web_content":"web addresses",
                          "delete_children":"child deletion",
                          "delegate_tasks":"Assign child tasks"}.get(req["tool"],EXTRA.get(req["tool"],req["tool"]))
                 self.review_title.setText(f"{s.name}   /   "+(title if req["tool"]=="delegate_tasks" else "Review "+title))
@@ -1070,6 +1092,8 @@ class Studio(QWidget):
                         preview = "Choose a window and review the image before sharing. Cancel to decline."
                     elif req["tool"] in EXTRA:
                         preview = req.get("description","")+"\n"+preview
+                    if req.get("reviewReason"):
+                        preview = req["reviewReason"]+"\n\n"+preview
                 self.preview.setPlainText(preview)
 
     def toggle_action(self, url):
@@ -1684,7 +1708,7 @@ class Studio(QWidget):
         s.learn_turn = learn
         self.dispatch(s, "run", resume=s.ready, folder=s.folder, prompt=prompt, sandboxed=s.sandboxed,
                       memory=notes, skills=self.agent_skills(s), learn=learn, pending=pending, **self.tool_options(s),
-                      parentId=s.parent_id, **self.model_budget(s), assignment=assignment,
+                      parentId=s.parent_id, usedOnline=self.protected(s), **self.model_budget(s), assignment=assignment,
                       mode=s.mode, model=s.model, attachments=attachments, profile=True,
                       streamText=True, recentOnly=s.recent_only)
 
@@ -1732,7 +1756,7 @@ class Studio(QWidget):
             self.run(child,task,assignment=True)
         else:
             parent.batch = None
-            self.dispatch(parent,"reports",token=batch["token"],reports=batch["reports"])
+            self.dispatch(parent,"reports",token=batch["token"],reports=batch["reports"],usedOnline=parent.used_online)
 
     def child_result(self,child,kind,text):
         parent = self.parent_session(child)
@@ -1753,6 +1777,8 @@ class Studio(QWidget):
         else:
             return
         batch["reports"].append(dict(agent=child.name,task=child.title,status=child.outcome,report=text[:4000]))
+        if child.used_online:
+            self.record_online_use(parent)
         index = len(parent.messages)
         parent.action_details[index] = text[:8000] or child.outcome
         self.add(parent,"Studio",f"{child.name}   /   {child.outcome}")
@@ -1870,7 +1896,8 @@ class Studio(QWidget):
             self.child_deletion = (s,token,targets)
             self.start_deletion([c.id for c in targets])
             return
-        self.dispatch(s, "answer", token=token, approve=approve,**({"payload":payload} if approve and payload else {}))
+        self.dispatch(s, "answer", token=token, approve=approve,automatic=automatic,
+                      **({"payload":payload} if approve and payload else {}))
 
     def detach(self):
         s = self.active
@@ -2060,6 +2087,10 @@ class Studio(QWidget):
                 self.queue_cue(s, "progress", "compression", f"Agent {s.agent} is compressing context.")
             else:
                 self.compression_result(s, msg, msg["phase"] == "completed")
+        elif kind == "online_used":
+            self.record_online_use(s)
+        elif kind == "research_blocked":
+            self.add(s,"Studio",msg["reason"])
         elif kind == "approval":
             s.requests[msg["token"]] = msg
             self.maybe_approve(s, msg["token"])

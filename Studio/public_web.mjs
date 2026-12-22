@@ -3,6 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import {BlockList,isIP} from "node:net";
 import {plain} from "./web_search.mjs";
+import {sensitiveTarget,blockedReason} from "./research.mjs";
 
 const excluded = new BlockList();
 for (const cidr of ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16",
@@ -55,6 +56,7 @@ export async function fetchPublicPage(value,prompt,signal) {
   for (let redirects=0; ; redirects++) {
     stop.throwIfAborted();
     if (!publicUrl(url)) throw Error("Only public HTTP and HTTPS URLs are allowed.");
+    if (sensitiveTarget(url.href)) throw Error(blockedReason);
     const response = await get(url,stop);
     const {statusCode,headers} = response;
     if ([301,302,303,307,308].includes(statusCode) && headers.location) {

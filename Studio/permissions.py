@@ -11,6 +11,11 @@ EXTRA = {row[0]:row[1] for rows in LIBRARY.values() for row in rows}
 KINDS = {row[0]:row[4] if len(row)>4 else "read" for rows in LIBRARY.values() for row in rows}
 HOST = {key for key,value in KINDS.items() if value=="run"}
 MANUAL = HOST | {key for key,value in KINDS.items() if value in ("capture","manual","restore")}
+MANUAL.update(("fetch_web_content","verify_citation","citation_graph"))
+ONLINE_REVIEW = {"run_commands","editor","apply_patch"} | {
+    key for key,kind in KINDS.items() if kind in ("write","restore","run")}
+ONLINE_NOTICE = ("This chat is protected after online research. Global commands and file changes "
+                 "require approval for the rest of the chat.")
 GROUPS = {group:{row[0] for row in rows} for group,rows in LIBRARY.items()}
 GROUPS["Development"].update(("read_files","search_codebase","editor","apply_patch"))
 GROUPS["Research"].update(("web_search","fetch_web_content","read_pdf","read_document","read_spreadsheet"))
@@ -47,10 +52,11 @@ def load_defaults(path):
     return set()
 
 
-def allowed(session, defaults, settings=None):
+def allowed(session, defaults, settings=None, *, protected=False):
     settings = settings or {}
     available = READ_ONLY if session.mode == "plan" else TOOLS
-    return {t for t in available if auto_approved(t,settings,session.auto_approve,defaults)}
+    return {t for t in available if not ((protected or session.used_online) and t in ONLINE_REVIEW)
+            and auto_approved(t,settings,session.auto_approve,defaults)}
 
 
 def tool_enabled(tool,settings):
@@ -59,11 +65,11 @@ def tool_enabled(tool,settings):
 
 
 def auto_approved(tool,settings,overrides,defaults):
-    if tool in MANUAL:
+    if tool in MANUAL or not tool_enabled(tool,settings):
         return False
     mode = settings.get(tool)
     auto = tool in defaults if mode in (None,"inherit") else mode == "auto"
-    return tool_enabled(tool,settings) and overrides.get(tool,auto)
+    return overrides.get(tool,auto)
 
 
 class ToolRow(NamedTuple):
@@ -155,6 +161,10 @@ class AgentTools(QDialog):
                 combo.addItems([inherit,"Ask first","Auto-approve"])
             agent.setCurrentIndex({"ask":1,"auto":2}.get(settings.get(tool,"").removeprefix("off:"),0))
             chat.setCurrentIndex((None,False,True).index(session.auto_approve.get(tool)))
+            if tool in MANUAL and (tool in defaults or agent.currentIndex()==2 or chat.currentIndex()==2):
+                global_auto.setChecked(False)
+                agent.setCurrentIndex(0)
+                chat.setCurrentIndex(0)
             effective = QLabel()
             effective.setMinimumWidth(94)
             self.rows[tool] = ToolRow(check,agent,global_auto,chat,effective)
@@ -168,9 +178,13 @@ class AgentTools(QDialog):
         layout.addWidget(scroll,1)
         self.search.textChanged.connect(self.filter_rows)
         self.category.currentTextChanged.connect(self.filter_rows)
+        self.search_notice = QLabel(ONLINE_NOTICE,objectName="warning")
+        self.search_notice.setWordWrap(True)
+        layout.addWidget(self.search_notice)
         self.refresh()
         warning = QLabel("Tests and profiling require Global commands and can access Windows outside the copy. "
-                         "Web and paper searches send queries online. Window capture always asks you to choose and share.",objectName="warning")
+                         "Searches go online. Only ordinary terms up to 120 characters can be auto-approved. "
+                         "Window capture always asks you to choose and share.",objectName="warning")
         warning.setWordWrap(True)
         layout.addWidget(warning)
         layout.addWidget(QLabel("Save updates pending approvals immediately. Newly enabled tools are available next turn.",objectName="soft"))
@@ -196,22 +210,27 @@ class AgentTools(QDialog):
 
     def refresh(self):
         settings,overrides,defaults = self.choices()
+        self.search_notice.setVisible(self.session.used_online)
         auto = 0
         for tool,row in self.rows.items():
             enabled = row.enabled.isChecked()
             row.agent.setEnabled(enabled and tool not in MANUAL)
             row.chat.setEnabled(enabled and tool not in MANUAL)
             row.global_auto.setEnabled(tool not in MANUAL)
+            if tool in ONLINE_REVIEW:
+                # Global and agent preferences still apply to other chats.
+                row.chat.model().item(2).setEnabled(not self.session.used_online)
             if not enabled:
                 text,color = "Disabled","#6c5e48"
             elif self.session.mode == "plan" and tool not in READ_ONLY:
                 text,color = "Act only","#6c5e48"
             elif tool in HOST and not tool_enabled("run_commands",settings):
                 text,color = "Needs global","#735334"
-            elif tool in MANUAL:
+            elif tool in MANUAL or (tool in ONLINE_REVIEW and self.session.used_online):
                 text,color = "Always ask","#735334"
             elif auto_approved(tool,settings,overrides,defaults):
-                text,color = "Auto-approve","#211c15"
+                reads = tool=="sandbox_command" and self.session.used_online
+                text,color = ("Auto reads" if reads else "Auto-approve"),"#211c15"
                 auto += 1
             else:
                 text,color = "Ask first","#735334"
@@ -238,14 +257,16 @@ class AgentTools(QDialog):
                 (auto_approved(shell,settings,{},defaults) and
                  not auto_approved(shell,self.settings,{},self.defaults))):
             scopes.append("this agent's chats using its default")
-        if ((overrides.get(shell) is True and self.session.auto_approve.get(shell) is not True) or
+        if not self.session.used_online and ((overrides.get(shell) is True and self.session.auto_approve.get(shell) is not True) or
                 (auto_approved(shell,settings,overrides,defaults) and
                  not auto_approved(shell,self.settings,self.session.auto_approve,self.defaults))):
             scopes.append("this chat")
         if enabling or scopes:
-            detail = ("Auto-approval applies to " + ", ".join(scopes) +
-                      ". Pending commands in this chat may run immediately." if scopes else
-                      "Each command requires approval.")
+            detail = "Each command requires approval."
+            if scopes:
+                detail = "Auto-approval applies to " + ", ".join(scopes) + ". "
+                detail += ("This protected chat will still ask for approval." if self.session.used_online else
+                           "Pending commands in this chat may run immediately.")
             title = "Auto-approve global commands?" if scopes else "Enable global commands?"
             if QMessageBox.question(self,title,
                     f"Global commands can run outside the sandbox with your Windows permissions. {detail}",

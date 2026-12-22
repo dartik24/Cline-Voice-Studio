@@ -132,3 +132,45 @@ test("URL checks reject non-public literals and credentials before approval",()=
   assert.equal(allowedUrl("file:///sample"),false);
   assert.equal(allowedUrl("https://[2606:4700:4700::1111]/"),true);
 });
+
+test("only short keyword searches qualify for automatic research",async()=>{
+  const {researchPolicy} = await import("./research.mjs");
+  const boundary = "rain ".repeat(23)+"cloud";
+  for (const tool of ["web_search","search_papers","literature_matrix","research_timeline"]) {
+    for (const query of ["tides & moons","Python 3.11","été 気候",boundary])
+      assert.equal(researchPolicy(tool,{query}).review,undefined,query);
+    for (const query of [boundary+"s","example.org","https://example.org","example@site.org","a\nb",
+      "run();","x".repeat(42),"a\u202eb","\x60\x60\x60python\x60\x60\x60"])
+      assert.ok(researchPolicy(tool,{query}).review,query);
+  }
+  for (const tool of ["verify_citation","citation_graph"])
+    assert.ok(researchPolicy(tool,{doi:"10.1234/example"}).review);
+  assert.equal(researchPolicy("search_codebase",{queries:["password=example"]}),undefined);
+});
+
+test("sensitive terms are blocked in queries, DOI values and every URL in a batch",async()=>{
+  const {researchPolicy} = await import("./research.mjs");
+  const page = url=>({url,prompt:"summarize"});
+  const normal = page("https://example.org/docs/getting-started?q=weather");
+  assert.ok(researchPolicy("fetch_web_content",{requests:[normal]}).review);
+  for (const query of ["password=test-value","password is demo-value","api_key: sample","Authorization: Bearer demo-token",
+    "-----BEGIN OPENSSH PRIVATE KEY-----","ghp_"+"a".repeat(36),"sk-proj-"+"A1".repeat(24),
+    "C:\\Users\\Example\\report","/home/test/private","\\\\server\\share\\file",
+    "10.2.3.4","192.168.0.5","172.21.2.10","::1","fd01::123","169.254.169.254",
+    "c2Vuc2l0aXZlIGV4YW1wbGUgcGF5bG9hZA==","VGhpcyBpcyBhIHRlc3Q=","a1".repeat(24)]) {
+    for (const tool of ["web_search","search_papers","literature_matrix","research_timeline"])
+      assert.ok(researchPolicy(tool,{query}).blocked,query);
+    assert.ok(researchPolicy("fetch_web_content",{requests:[normal,page("https://example.org/?q="+
+      encodeURIComponent(encodeURIComponent(query)))]}).blocked,query);
+  }
+  assert.ok(researchPolicy("verify_citation",{doi:"10.1234/password=test"}).blocked);
+});
+
+test("an approval only authorizes the reviewed outgoing text",async()=>{
+  const {checkResearchTarget,researchPolicy} = await import("./research.mjs");
+  const approval = {research:researchPolicy("web_search",{query:"rainfall trends"})};
+  checkResearchTarget(approval,"rainfall trends");
+  assert.throws(()=>checkResearchTarget(approval,"other terms"));
+  assert.throws(()=>checkResearchTarget(undefined,"rainfall trends"));
+  assert.throws(()=>checkResearchTarget({research:{targets:["token=example"]}},"token=example"));
+});

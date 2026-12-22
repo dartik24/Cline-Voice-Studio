@@ -23,7 +23,8 @@ http.get = https.get = (url,options,receive) => {
   response.statusCode = url.pathname==="/" ? 200 : 302;
   response.headers = {"content-type":"text/html",location:{
     "/private":"http://private.test/", "/mixed":"https://mixed.test/",
-    "/loopback":"http://127.0.0.1/", "/loop":"/loop", "/redirect":"/"
+    "/loopback":"http://127.0.0.1/", "/loop":"/loop", "/redirect":"/",
+    "/sensitive":"/?password=private-sample"
   }[url.pathname]};
   return request;
 };
@@ -43,6 +44,10 @@ globalThis.fetch = async (url, options) => {
         "mock.context_length":model === "limited" ? 12288 : 262144,
         "general.parameter_count":model === "large" ? 35e9 : 12e9}});
     return Response.json({details:{format:"gguf"},parameters:model==="small-test" ? "num_ctx 8192" : "num_ctx 32768"});
+  }
+  if (target.origin === "https://api.crossref.org" && target.pathname.startsWith("/works")) {
+    const paper = {title:["Example study"],DOI:"10.1234/example"};
+    return Response.json({message:target.search?{items:[paper]}:paper});
   }
   if (target.origin === "https://html.duckduckgo.com" && target.pathname === "/html/") {
     searches++;
@@ -203,6 +208,12 @@ globalThis.fetch = async (url, options) => {
   } else if (last.role==="tool" && history.some(m=>m.role==="user" && String(m.content).endsWith("delegate example"))) {
     const reports = JSON.parse(prompt).reports || [];
     message.content="Reports received. "+reports.map(r=>r.report).join(" ");
+  } else if (last.role==="user" && prompt==="paired research and edit") {
+    message.content="";
+    message.tool_calls=[
+      {function:{name:"web_search",arguments:{query:"tides & moons"}}},
+      {function:{name:"editor",arguments:{path:"queued.txt",old_text:"",new_text:"changed"}}}
+    ];
   } else if (last.role==="user" && prompt==="paired edits") {
     message.content="";
     message.tool_calls=["first.txt","second.txt"].map(path=>({
