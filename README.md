@@ -12,12 +12,12 @@ Whisper transcribes your speech, Ollama runs the selected model, the Cline SDK h
 
 ## Studio in action
 
-These silent GIFs show the desktop app using sample files and simulated model replies.
+These silent GIFs show the desktop app using sample files, simulated model replies and replayed search results.
 
 <details open>
-<summary><strong>Ask one agent a question</strong> · 9 seconds</summary>
+<summary><strong>Review a Python file in the sandbox</strong> · 13 seconds</summary>
 
-![Agent 01 streams a reply explaining a race condition with two people booking the last seat.](docs/demo-reply.gif)
+![The user approves a read of stats.py in the sandbox. Agent 01 spots a division by zero when the input list is empty and suggests a test.](docs/demo-reply.gif)
 
 </details>
 
@@ -32,6 +32,15 @@ These silent GIFs show the desktop app using sample files and simulated model re
 <summary><strong>Drop a CSV into chat and ask about sales</strong> · 9 seconds</summary>
 
 ![Studio reads sales.csv and reports that coffee led with 58 of the 120 cups sold.](docs/demo-files.gif)
+
+</details>
+
+<details>
+<summary><strong>Search the web for NASA research on solar eclipses</strong> · 14 seconds</summary>
+
+![The user approves a web search. Studio displays two NASA sources and the agent explains why researchers study the Sun's corona during a total eclipse.](docs/demo-search.gif)
+
+See [NASA Eclipse Science](https://science.nasa.gov/eclipses/nasa-research/) and [Eclipses Frequently Asked Questions](https://science.nasa.gov/eclipses/faq/).
 
 </details>
 
