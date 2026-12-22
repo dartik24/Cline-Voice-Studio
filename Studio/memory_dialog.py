@@ -8,6 +8,8 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel,
                              QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                              QPushButton, QSpinBox, QVBoxLayout)
 
+from dot_matrix import PixelListDelegate
+from identity import TITLE
 from memory import GLOBAL_LIMIT, SCOPES
 
 
@@ -15,7 +17,7 @@ class MemoryDialog(QDialog):
     def __init__(self, parent, query=""):
         super().__init__(parent)
         self.store, self.session = parent.memory, parent.active
-        self.setWindowTitle("Studio memory")
+        self.setWindowTitle(f"{TITLE} memory")
         self.resize(850, 565)
         box = QVBoxLayout(self)
         box.setSpacing(12)
@@ -59,6 +61,7 @@ class MemoryDialog(QDialog):
         box.addLayout(search)
         content = QHBoxLayout()
         self.notes = QListWidget()
+        self.notes.setItemDelegate(PixelListDelegate(self.notes))
         self.notes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.notes.setTextElideMode(Qt.ElideRight)
         content.addWidget(self.notes, 5)

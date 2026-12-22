@@ -1,10 +1,10 @@
-# Cline Voice Studio
+# Liminal Studio
 
-Cline Voice Studio is a native Windows app for working with Cline agents by voice or keyboard. Ask a question, share a window for a UI review, or delegate a coding task. Each chat works in a private copy of your folder so you can review changes before merging them.
+Liminal Studio is a native Windows app for working with Cline agents by voice or keyboard. Ask a question, share a window for a UI review, or delegate a coding task. Each chat works in a private copy of your folder so you can review changes before merging them.
 
 Whisper transcribes your speech, Ollama runs the selected model, the Cline SDK handles tools, and Piper reads replies aloud. Text and speech can start together as the model responds. You can listen to one agent while typing to another.
 
-[Install](#install-on-windows) | [Update](#updating-an-existing-checkout) | [First task](#try-a-first-task) | [Tools](#tools-and-skills) | [Ollama settings](docs/studio.md#ollama-startup) | [Controls](#voice-controls) | [Troubleshooting](#troubleshooting)
+[Windows installer](#windows-installer) | [Install from source](#installing-from-source) | [Updates](#updating-the-installed-app) | [First task](#try-a-first-task) | [Tools](#tools-and-skills) | [Ollama settings](docs/studio.md#ollama-startup) | [Controls](#voice-controls) | [Troubleshooting](#troubleshooting)
 
 ![Studio showing a parent, two children and a delegation approval with shared filenames](docs/studio.png)
 
@@ -13,13 +13,41 @@ Whisper transcribes your speech, Ollama runs the selected model, the Cline SDK h
 > [!IMPORTANT]
 > **Choose what happens when you close Studio.** **Keep sandboxes** reopens each chat with its working files and restores child agents idle. **Discard sandboxes** removes unmerged work and child chats. To apply edits to the original project, use **To parent...** for child edits, then **Merge...** on the parent. [See sandbox retention](docs/studio.md#private-sandboxes).
 
-**For local use**, select a locally installed model on a local Ollama server. Leave online tools and **Global commands** disabled. Web search sends queries to DuckDuckGo, paper searches and DOI lookups contact Crossref, and [web fetches](docs/studio.md#web-search) contact approved public destinations. Review queries, URLs and screenshot previews for private information before sharing.
+**For local use**, select a locally installed model on a local Ollama server. After downloading the models you need, turn off **Check GitHub for updates on launch** in the installed app. Leave online tools and **Global commands** disabled. Web search sends queries to DuckDuckGo, paper searches and DOI lookups contact Crossref, and [web fetches](docs/studio.md#web-search) contact approved public destinations. Review queries, URLs and screenshot previews for private information before sharing.
 
 **The working copy protects your edits.** It does not isolate processes from Windows. [Global commands](docs/studio.md#sandbox-and-global-commands) starts disabled. If enabled, approved commands can access other files and the network with your Windows permissions.
 
 ## Install on Windows
 
 Start with **64-bit Windows 11 or Windows 10 22H2** and an internet connection for the initial downloads. You'll need a microphone for voice input and speakers or headphones for playback. You can also type. Studio runs without a browser, VS Code, Cline Desktop or a paid API key.
+
+| Choose this path | What you need |
+| --- | --- |
+| [Windows installer](#windows-installer) | `LiminalStudio-Setup.exe` from [GitHub Releases](https://github.com/dartik24/Cline-Voice-Studio/releases) or a [local build](installer/README.md). Python, Node.js and FFplay are included. |
+| [Install from source](#installing-from-source) | A source ZIP or Git checkout and the prerequisites below. Use this path if a release has no installer attached. |
+
+### Windows installer
+
+1. Find **LiminalStudio-Setup.exe** under **Assets** on the release page or in `dist` after a local build. Close any running copy of Studio, choose **Keep sandboxes** if prompted, then run the installer.
+2. Install for your Windows account. The wizard creates a Start menu entry and offers a desktop shortcut. If you already have a source shortcut with the same name, rename it first to keep both.
+3. Open **Liminal Studio**. Choose Whisper for voice input and Piper for speech. Setup detects local Ollama installations and can install Ollama with Windows Package Manager. If WinGet is unavailable, use [Ollama for Windows](https://ollama.com/download/windows) and retry.
+4. Choose **Use existing models or download later**, or select a Qwen 3 model to download. A model is required to start a chat. Click **Continue**. To defer downloads, click **Skip downloads** and return to **Settings → Downloads and application updates** later.
+
+![First launch options on a computer without Ollama, including local voice models and update checks](docs/installer.png)
+
+Once you have a model, [try a first task](#try-a-first-task). You can skip the source setup, including Git, PowerShell and WhisperWriter.
+
+### Updating the installed app
+
+By default, the installed app checks GitHub for a newer stable release before opening chats. Choose **Yes** to download it and finish the installer, or **No** to keep working. Studio verifies the file size and SHA-256 digest reported by GitHub before starting the installer. If the check times out or you’re offline, Studio opens the current version.
+
+To stop checks, open **Settings → Downloads and application updates**, clear **Check GitHub for updates on launch**, then choose **Skip downloads** to save without downloading models. For a source checkout, follow [Update with Git](#updating-an-existing-checkout).
+
+Updates and uninstalls leave the profile intact, including chat history, memory, settings, skills, SDK state and retained sandboxes. On normal exit, choose **Keep sandboxes** to retain pending work. Discarded edits cannot be recovered by updating. Ollama and downloaded models stay installed. See [where Studio keeps your files](docs/studio.md#local-data-folder).
+
+## Installing from source
+
+Follow the remaining installation steps only for a source checkout.
 
 ### 1. Install the prerequisites
 
@@ -71,8 +99,8 @@ These commands create a folder under your Windows user profile and open it in Po
 
 ```powershell
 Set-Location $HOME
-git clone https://github.com/dartik24/Cline-Voice-Studio.git
-Set-Location .\Cline-Voice-Studio
+git clone https://github.com/dartik24/Cline-Voice-Studio.git Liminal-Studio
+Set-Location .\Liminal-Studio
 ```
 
 You should see `Setup.cmd`, `Start Studio.cmd`, `Studio` and `Avatar` when you run `Get-ChildItem`. Keep these folders together. Studio uses shared voice components in `Avatar`.
@@ -132,14 +160,14 @@ Studio starts the Cline worker, loads Whisper in a separate process and checks O
 
 Studio honors `OLLAMA_HOST` for model discovery and chat. To use another local port, set `$env:OLLAMA_HOST = "127.0.0.1:11500"` in PowerShell before launching Studio from that window. A remote endpoint receives your model requests, including any project content in them. Start remote servers yourself. Automatic memory summaries require a local endpoint.
 
-**Optional desktop shortcut.** From the project folder, run `.\scripts\New-Shortcut.ps1`. The shortcut opens Studio without a console. To refresh an existing shortcut for this checkout after an icon update, run `.\scripts\New-Shortcut.ps1 -Refresh`. If your PowerShell policy blocks the script, you can keep using **Start Studio.cmd**. If you move the project, rename the old shortcut and run the script again.
+**Optional desktop shortcut.** From the project folder, run `.\scripts\New-Shortcut.ps1`. The **Liminal Studio** shortcut opens the app without a console. If you already have a shortcut for this checkout, run `.\scripts\New-Shortcut.ps1 -Refresh` to rename it and keep its Python interpreter. If your PowerShell policy blocks the script, you can keep using **Start Studio.cmd**. If you move the project, rename the old shortcut and run the script again.
 
 ## Try a first task
 
-1. Select **Agent 01** and choose **Folder**. Pick the cloned project folder so the agent can read this README. The default `task` folder starts empty.
+1. Select **Agent 01** and choose an installed model that supports tools. Click **Folder** and pick a small project containing a README or a text file you’re comfortable sharing with the model.
 2. Choose **Plan** to limit the agent to reads and searches. Type the following request and press **Enter**.
 
-   > Read README.md and tell me in two sentences what this app does. Do not edit files or search the web.
+   > Find a README or text file in this folder. Tell me its name and summarize it in two sentences. Do not edit files or search the web.
 
 3. Review the requested file path. Choose **Approve once** if it matches your request. The answer should appear in the chat and play aloud if **Read replies** is enabled.
 4. With the message box empty, press **Space** and ask a follow-up question in English. Pause briefly to finish recording. If Windows blocks recording, enable microphone access for desktop apps in Windows Settings.
@@ -148,7 +176,7 @@ Studio honors `OLLAMA_HOST` for model discovery and chat. To use another local p
 
 ## Tools and skills
 
-Select an agent and open **Tools and approvals**. The searchable catalog contains 13 core tools and [66 optional tools](docs/tool-library.md). Optional tools start disabled. Enable the ones you need, check **In effect**, click **Save**, then send a new message. Select **All categories** and clear the search box to see the full list.
+Select an agent and click **Tools** to open **Tools and approvals**. The searchable catalog contains 13 core tools and [66 optional tools](docs/tool-library.md). Optional tools start disabled. Enable the ones you need, check **In effect**, click **Save**, then send a new message. Select **All categories** and clear the search box to see the full list.
 
 | Try this | Tools to enable | Example request |
 | --- | --- | --- |
@@ -182,7 +210,7 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Speed up long chats | Check **Recent turns** beside the context meter in any mode. Studio sends the current request and up to three previous exchanges. Uncheck it when you need older instructions or attachments. |
 | Check response time | Expand **Performance** below the avatar for the selected conversation's [latest timings](docs/studio.md#performance). |
 | Send a typed message | **Enter** sends. **Shift+Enter** adds a line. |
-| Attach documents or images | Click **Attach**, drop files into the message box or paste a screenshot. Documents are sent as text. Images require a vision model. [See formats and limits](docs/studio.md#chat-attachments). |
+| Attach documents, code or images | Click **Attach**, drag files from Explorer onto the message box or paste a screenshot. Documents and code are sent as text. Images require a vision model. [See formats and limits](docs/studio.md#chat-attachments). |
 | Switch agents | Click an orbiting shape. Hover to see its status. |
 | Create another agent | Click **+ Agent**, select its shape and choose a working folder. |
 | Delegate work | In **Act**, enable **Delegate tasks** on the parent. [Assign, reuse or remove children](docs/studio.md#delegating-work). |
@@ -190,7 +218,7 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Choose tools and approvals | Select an agent and open **Tools and approvals** to change global, agent and chat settings. [See the panel](docs/studio.md#agent-tools). |
 | Tune Ollama startup | Open **Settings** next to **Memory** to choose KV cache precision, Flash Attention, memory and loading options for all agents. [See when settings apply](docs/studio.md#ollama-startup). |
 | Inspect a game or application | In **Tools and approvals**, choose **Visual inspection**, enable **Capture window** and **Compare screenshots**, then save. You choose the window and review each capture before sharing. [Browse all 66 optional tools](docs/tool-library.md). |
-| Load skills | Click **Skills** next to **Tools and approvals**. Create instructions or import a local `SKILL.md`, then choose **On demand** or **Always**. [See an example](docs/studio.md#skills). |
+| Load skills | Click **Skills** next to **Tools**. Create instructions or import a local `SKILL.md`, then choose **On demand** or **Always**. [See an example](docs/studio.md#skills). |
 | Inspect an action | Click the triangle beside a command, edit or other tool action in the chat. [See an example](docs/studio.md#inspecting-actions). |
 | Limit local commands | Enable **Sandbox commands** and leave **Global commands** disabled. [Web lookups are separate](docs/studio.md#sandbox-and-global-commands). |
 | Read documents | Ask about a PDF, DOCX, PPTX, XLSX, CSV or TSV in the working copy. [See examples and limits](docs/studio.md#reading-documents). |
@@ -203,7 +231,7 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Interrupt a spoken report | Start recording and speak. Typing or switching agents leaves the report playing. |
 | Disable speech for one agent | Select it and clear **Read replies**. **Stop audio** clears playback for all agents. |
 
-The [activity label](docs/studio.md#agent-activity) follows each agent through actions such as **Thinking**, **Coding**, **Searching the web**, **Running command** and **Writing reply**. Hover over an orbiting agent to check its progress. An amber ring means it needs approval.
+The [activity label](docs/studio.md#agent-activity) follows each agent through actions such as **Thinking**, **Coding**, **Searching the web**, **Running command** and **Writing reply**. Hover over an orbiting agent to check its progress. An exclamation mark means it needs approval.
 
 ## Shared memory
 
@@ -217,18 +245,18 @@ Open **Memory** to manage local notes. With automatic learning enabled, the sele
 | --- | --- |
 | PowerShell cannot find a command | Reopen PowerShell after installation. Use `Get-Command git, py, node, npm.cmd, ollama, ffplay` to check which executables Windows finds. |
 | Setup reports an incompatible `.venv` | Verify Python 3.11 x64 and run setup in a fresh clone. Keep existing environments intact. |
-| The model list is empty | Run `ollama list`. If the service is unavailable, open Ollama and check `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Reopen Studio after downloading a model. |
-| Studio says SDK stopped | Run `Get-Content "$env:LOCALAPPDATA\ClineVoiceStudio\worker.log" -Tail 60` in PowerShell. Review diagnostic text for private information before sharing. |
+| The model list is empty | In the installed app, open **Settings → Downloads and application updates**, select an optional model, click **Continue** and restart Studio. For a source checkout, run `ollama list`. If the service is unavailable, open Ollama and check `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Reopen Studio after downloading a model. |
+| Studio says SDK stopped | In the [local data folder](docs/studio.md#local-data-folder), run `Get-Content .\worker.log -Tail 60` in PowerShell. Review diagnostic text for private information before sharing. |
 | The agent replies but cannot use tools | Choose a tool-capable model. **Chat** has no tools. **Plan** limits actions to inspection and searches. In **Act**, check the selected agent's enabled tools and send a new request. |
 | Qwen says it cannot run Python | Use **Act** on an independent or parent agent. For trusted code, enable **Global commands** and keep **Ask first**. Studio accepts single commands and lists. Review each command before approving. **Sandbox commands** alone cannot execute Python. |
 | Ollama settings seem unchanged | **Save** applies when Studio next starts Ollama. A running server keeps its current settings. See [how to restart or reconnect](docs/studio.md#ollama-startup). |
 | Responses slow down in long chats | Expand [Performance](docs/studio.md#performance) to compare queue wait, first text and first audio. Try **Recent turns** if older instructions and attachments are unnecessary. |
 | Send is disabled after attaching a file | Wait for extraction or the vision check. Read the message below the input. Click the filename to remove an unreadable file or an unsupported image. |
 | A child cannot find an attached file by path | Ask about the shared content by filename. To let a child edit a file, put it in the parent's working copy before creating that child. |
-| Voice input fails | Check the default recording device and desktop microphone permission. If Whisper stopped, press **Talk** and record again. Typed chat and spoken replies remain available. If Studio reports that it could not load `small.en`, close Studio and run `.\Setup.cmd` as the same Windows user. |
+| Voice input fails | Check the default recording device and desktop microphone permission. If Whisper stopped, press **Talk** and record again. Typed chat and spoken replies remain available. For `small.en` errors, select **Whisper small.en** under **Settings → Downloads and application updates**, click **Continue** and restart. For a source checkout, rerun `.\Setup.cmd`. |
 | An older checkout closes during Whisper startup | Close Studio and run `git pull --ff-only` from the project folder on `main`. Reopen **Start Studio.cmd**. The isolated [speech process](docs/studio.md#voice-input-recovery) uses the existing Python environment and cached model. |
-| There is no spoken output | Enable **Read replies** for the selected agent, verify `ffplay -version` and check the Windows output device. Run `.\.venv\Scripts\python.exe scripts\install_voice.py` to retry the Piper model download. Short cues and fallback playback use a Windows SAPI voice. |
-| The shortcut closes immediately | Launch `& ".\Start Studio.cmd"` in PowerShell to see any startup errors. |
+| There is no spoken output | Enable **Read replies** and check the Windows output device. Retry Piper under **Settings → Downloads and application updates**. For a source checkout, verify `ffplay -version` and run `.\.venv\Scripts\python.exe scripts\install_voice.py`. Short cues and fallback playback use a Windows SAPI voice. |
+| The shortcut closes immediately | For the installed app, try the Start menu entry and rerun the installer if needed. For a source checkout, launch `& ".\Start Studio.cmd"` in PowerShell to see any startup errors. |
 
 ## Development
 
@@ -264,9 +292,11 @@ uv pip compile requirements.txt --python-version 3.11 --python-platform x86_64-p
 - [Studio](Studio/) contains the PyQt5 interface, 3D avatars, SDK worker and tests.
 - [Avatar](Avatar/README.md) contains the shared audio components and an optional VS Code client. Studio setup does not modify VS Code extensions.
 - [Studio guide](docs/studio.md) covers local data storage, removing agents and the older split installation.
+- [Windows packaging](installer/README.md) covers the manual GitHub Actions build, local packaging, upgrade tests and publishing a release.
+- [Backlog](BACKLOG.md) tracks the Linux port and local image generation.
 
 This independent project uses the Cline SDK. Studio keeps its own sessions and does not attach to existing Cline Desktop or VS Code conversations.
 
 ## License
 
-Cline Voice Studio is licensed under the [MIT License](LICENSE). Third-party components and models retain their own licenses.
+Liminal Studio is licensed under the [MIT License](LICENSE). Third-party components and models retain their own licenses.

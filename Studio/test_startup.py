@@ -37,11 +37,24 @@ class Startup(unittest.TestCase):
         self.service.received(reply)
         reply.deleteLater.assert_called_once()
 
+    def test_liminal_profile_preserves_existing_sessions(self):
+        import identity
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp):
+            current = Path(tmp)/"LiminalStudio"
+            previous = Path(tmp)/"ClineVoiceStudio"
+            self.assertEqual(identity.data_directory(), current)
+            previous.mkdir()
+            self.assertEqual(identity.data_directory(), previous)
+            current.mkdir()
+            self.assertEqual(identity.data_directory(), current)
+
     def test_windows_identity_and_icon_sizes(self):
         import ctypes
         from PyQt5.QtGui import QIcon
         from identity import APP_ID, ICON, set_taskbar_identity
 
+        self.assertEqual(APP_ID, "LiminalStudio.Desktop")
         set_taskbar_identity()
         value = ctypes.c_wchar_p()
         ctypes.OleDLL("shell32").GetCurrentProcessExplicitAppUserModelID(ctypes.byref(value))

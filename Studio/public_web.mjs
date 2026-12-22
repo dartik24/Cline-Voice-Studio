@@ -43,7 +43,7 @@ function get(url,signal) {
   return new Promise((resolve,reject)=>{
     const client = url.protocol==="https:" ? https : http;
     client.get(url,{agent:false,autoSelectFamily:false,lookup,signal,
-      headers:{"User-Agent":"Cline-Voice-Studio","Accept-Encoding":"identity"}
+      headers:{"User-Agent":"Liminal-Studio","Accept-Encoding":"identity"}
     },resolve).once("error",reject);
   });
 }

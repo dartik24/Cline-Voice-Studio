@@ -3,40 +3,41 @@ import math
 import time
 
 from PyQt5.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
+from PyQt5.QtGui import QPainter, QPainterPath, QPen, QPolygonF
 from PyQt5.QtWidgets import QAbstractButton, QWidget
 
 import speech_meter
-from geometry import accent, glow, paint_shape
+from dot_matrix import ACCENT, INK, MUTED, PAPER, RULE
+from geometry import glow, paint_shape
 from orb import tint
 
 
 def parent_badge(p, radius, small=False):
     """Draw the same crown above the large parent and its numbered satellite."""
     p.save()
-    gold = QColor("#ffda77")
+    ink = INK
     if small:
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(gold, 1.8))
+        p.setPen(QPen(ink, 1.8))
         p.drawEllipse(QPointF(), radius, radius)
     p.translate(0, -radius)
     scale = min(1., radius/18) if small else 1.
     p.scale(scale,scale)
     width = 23 if small else 86
     box = QRectF(-width/2,-11,width,22)
-    p.setPen(QPen(QColor("#0a1322"),3))
-    p.setBrush(gold)
-    p.drawRoundedRect(box,11,11)
+    p.setPen(QPen(ink,2))
+    p.setBrush(PAPER)
+    p.drawRect(box)
     if not small:
         font = p.font()
-        font.setBold(True)
-        font.setPixelSize(11)
+        font.setBold(False)
+        font.setPixelSize(15)
         p.setFont(font)
-        p.setPen(QColor("#241a0e"))
+        p.setPen(ink)
         p.drawText(box.adjusted(18,0,0,0),Qt.AlignCenter,"PARENT")
         p.translate(-26,0)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor("#241a0e"))
+    p.setBrush(ink)
     p.drawPolygon(QPolygonF([QPointF(x,y) for x,y in
                    [(-7,-4),(-3,0),(0,-6),(3,0),(7,-4),(5,3),(-5,3)]]))
     p.drawRoundedRect(QRectF(-5,4,10,1.6),.8,.8)
@@ -50,7 +51,7 @@ def thinking_orbits(p, radius, ink, t, front):
     for n in range(2):
         p.save()
         p.rotate(-32 if n == 0 else 38)
-        color = ink.lighter(137) if n == 0 else QColor("#d3bcff")
+        color = ink if n == 0 else ACCENT
         tilt = .38 + .13*math.sin(1.1*t+n*2)
         r = radius*(1.34 + .04*math.cos(2*t+n))
         start = 0 if front else math.pi
@@ -73,7 +74,7 @@ def thinking_orbits(p, radius, ink, t, front):
                 glow(p, pos, bead*4, color, 200*depth)
             p.setPen(Qt.NoPen)
             strength = 1-j/13
-            p.setBrush(tint(Qt.white if j == 0 else color, 255*depth*strength))
+            p.setBrush(tint(INK if j == 0 else color, 255*depth*strength))
             size = bead*(1 if j == 0 else .68*strength)
             p.drawEllipse(pos, size, size)
         p.restore()
@@ -106,23 +107,24 @@ class Satellite(QAbstractButton):
         orbit = self.parent()
         agent = orbit.sessions[self.index]
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing,False)
         side = self.width()
         p.translate(side/2, side/2)
         orbit.draw_agent(p, self.index, side*(.305 if self.highlight else .275), True, self.highlight)
         if agent.id in orbit.parents:
             parent_badge(p, side*.33, small=True)
-        ink = accent(agent.agent-1)
         badge = min(11, side*.18)
+        if agent.requests:
+            p.fillRect(QRectF(-badge,-side*.48,2*badge,2*badge),INK)
+            p.setPen(PAPER)
+            p.drawText(QRectF(-badge,-side*.48,2*badge,2*badge),Qt.AlignCenter,"!")
         p.translate(side*.22, side*.22)
-        p.setBrush(QColor("#0c1728"))
-        p.setPen(QPen(ink, 1.4))
-        p.drawEllipse(QPointF(), badge, badge)
+        p.fillRect(QRectF(-badge,-badge,2*badge,2*badge),INK)
         font = p.font()
-        font.setBold(True)
-        font.setPixelSize(max(8, round(badge*1.16)))
+        font.setBold(False)
+        font.setPixelSize(max(8, round(badge*1.35)))
         p.setFont(font)
-        p.setPen(Qt.white)
+        p.setPen(PAPER)
         p.drawText(-15, -12, 30, 24, Qt.AlignCenter, str(agent.agent))
         p.end()
 
@@ -245,7 +247,7 @@ class Orbit(QWidget):
 
     def draw_agent(self, p, index, radius, small=False, highlight=False):
         s = self.sessions[index]
-        ink = accent(s.agent-1)
+        ink = MUTED
         phase, energy = self.motion[s.agent]
         t = self.elapsed + (s.agent-1)*1.4
         speaking = index == self.speaker
@@ -254,13 +256,11 @@ class Orbit(QWidget):
             pulse = .5 + .5*math.sin(3.1*t)
             glow(p, QPointF(), radius*1.57, ink, 36+55*pulse)
             thinking_orbits(p, radius, ink, t, False)
-            paint_shape(p, radius*(.77+.105*pulse), ink, phase, t, energy, small, highlight)
+            paint_shape(p, radius*(.77+.105*pulse), s.agent, phase, t, energy, small, highlight)
             thinking_orbits(p, radius, ink, t, True)
             return
         if highlight or speaking or listening or s.busy or s.unread:
-            color = QColor("#ffba66") if s.requests else QColor("#6ef9ce") if listening or s.unread else ink
-            if s.parent_id and not s.busy and s.outcome in ("Failed","Completed"):
-                color = QColor("#ff8692" if s.outcome=="Failed" else "#6ef9ce")
+            color = INK if highlight or s.requests or s.outcome=="Failed" else ink
             ring = radius*1.43
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(tint(color, 150 if highlight or speaking or s.requests else 75), 1.4))
@@ -271,12 +271,12 @@ class Orbit(QWidget):
                 p.setPen(Qt.NoPen)
                 p.drawEllipse(QPointF(ring*math.cos(angle), ring*math.sin(angle)), 4, 4)
             if speaking or listening:
-                p.setPen(QPen(color.lighter(135), 2.2, Qt.SolidLine, Qt.RoundCap))
-                for j in range(16):
-                    angle = math.tau*j/16
+                p.setPen(QPen(color, 2, Qt.SolidLine, Qt.RoundCap))
+                for j in range(24):
+                    angle = math.tau*j/24
                     axis = QPointF(math.cos(angle), math.sin(angle))
                     p.drawLine(axis*ring, axis*(ring+1+radius*.22*energy*(1+math.sin(8*t+j))))
-        paint_shape(p, radius, ink, phase, t, energy, small, highlight)
+        paint_shape(p, radius, s.agent, phase, t, energy, small, highlight)
 
     def draw_family(self, p):
         if not self.parents:
@@ -289,8 +289,7 @@ class Orbit(QWidget):
             if child.parent_id not in points:
                 continue
             start,end = points[child.parent_id],points[child.id]
-            ink = (QColor("#ffba66") if child.requests else QColor("#ff8692") if child.outcome=="Failed"
-                   else QColor("#6ef9ce") if child.outcome=="Completed" else accent(child.agent-1))
+            ink = INK if child.requests or child.busy else MUTED
             path = QPainterPath(start)
             if start.isNull() or end.isNull():
                 path.lineTo(end)
@@ -308,42 +307,36 @@ class Orbit(QWidget):
                 bend = max(0.,.27*self.size_unit-.75*distance)
                 path.quadTo(mid+direction*(2*bend),end)
             p.setBrush(Qt.NoBrush)
-            for width,alpha in ((9,32),(5,72),(2.5,235 if child.busy else 195)):
-                p.setPen(QPen(tint(ink,alpha),width,Qt.SolidLine,Qt.RoundCap))
-                p.drawPath(path)
+            p.setPen(QPen(ink,3 if child.busy else 2,Qt.DashLine if child.outcome=="Failed" else Qt.SolidLine))
+            p.drawPath(path)
             if child.busy or child.unread:
                 fraction = (self.elapsed*.68+child.agent*.16)%1
                 if child.requests or not child.busy:
                     fraction = 1-fraction
                 pos = path.pointAtPercent(fraction)
-                glow(p,pos,14,ink,230)
-                p.setBrush(Qt.white)
-                p.setPen(Qt.NoPen)
-                p.drawEllipse(pos,3,3)
+                p.setBrush(PAPER)
+                p.setPen(QPen(INK,1))
+                p.drawRect(QRectF(pos.x()-3,pos.y()-3,6,6))
 
     def paintEvent(self, event):
         if not self.sessions:
             return
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing,False)
         p.translate(self.width()/2, self.height()/2)
         r = self.size_unit*.368
-        ink = accent(self.sessions[self.center].agent-1)
-        glow(p, QPointF(), 1.32*r, ink, 30)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor("#2c405b"), 1))
+        p.setPen(QPen(RULE, 1))
         p.drawEllipse(QPointF(), r, r)
         p.save()
         p.rotate(-26+6*math.sin(self.elapsed*.5))
-        p.setPen(QPen(tint(ink, 43), 1))
+        p.setPen(QPen(MUTED, 1, Qt.DotLine))
         p.drawEllipse(QPointF(), r*1.25, r*.64)
         p.restore()
         for j in range(3):
             a = .33*self.elapsed + math.tau*j/3
             point = QPointF(r*math.cos(a), r*math.sin(a))
-            glow(p, point, 10, ink, 115)
-            p.setBrush(ink.lighter(145))
-            p.drawEllipse(point, 2, 2)
+            p.fillRect(QRectF(point.x()-2,point.y()-2,5,5),MUTED)
         self.draw_family(p)
         radius = self.size_unit*.203
         self.draw_agent(p, self.center, radius)

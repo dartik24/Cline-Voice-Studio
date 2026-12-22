@@ -4,7 +4,7 @@ export const networkTools=new Set([...papers,"agent_consult","model_compare","mo
 
 async function json(url,signal,body,timeout=15000) {
   const response=await fetch(url,{redirect:"error",signal:AbortSignal.any([signal,AbortSignal.timeout(timeout)]),
-    headers:{Accept:"application/json","Content-Type":"application/json","User-Agent":"ClineVoiceStudio/1.0"},
+    headers:{Accept:"application/json","Content-Type":"application/json","User-Agent":"LiminalStudio/1.0"},
     ...(body?{method:"POST",body:JSON.stringify(body)}:{})});
   if (!response.ok) throw Error("Service returned HTTP "+response.status);
   const chunks=[];

@@ -12,11 +12,11 @@ FILES = {
 }
 
 
-def install():
-    ROOT.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=ROOT) as tmp:
+def install(folder=ROOT):
+    folder.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=folder) as tmp:
         for name, expected in FILES.items():
-            target = ROOT / name
+            target = folder / name
             if target.is_file() and sha256(target.read_bytes()).hexdigest() == expected:
                 continue
             print("Downloading", name, flush=True)

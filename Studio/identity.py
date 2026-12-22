@@ -5,8 +5,17 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-APP_ID = "ClineVoiceStudio.Desktop"
+TITLE = "Liminal Studio"
+APP_ID = "LiminalStudio.Desktop"
 ICON = Path(__file__).with_name("studio.ico")
+
+
+def data_directory():
+    """Keep existing profiles in place because sandboxes store absolute paths."""
+    root = Path(os.environ["LOCALAPPDATA"])
+    current = root / "LiminalStudio"
+    previous = root / "ClineVoiceStudio"
+    return previous if not current.exists() and previous.is_dir() else current
 
 
 def shell_icon(data):
@@ -36,7 +45,7 @@ def tag_shortcut(path):
     from win32com.propsys import propsys, pscon
     from win32com.shell import shell, shellcon
 
-    icon = shell_icon(Path(os.environ["LOCALAPPDATA"]) / "ClineVoiceStudio")
+    icon = shell_icon(data_directory())
     link = Dispatch("WScript.Shell").CreateShortcut(str(path))
     link.IconLocation = f"{icon},0"
     link.Save()

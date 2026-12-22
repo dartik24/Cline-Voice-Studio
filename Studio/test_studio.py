@@ -168,6 +168,101 @@ class Desktop(unittest.TestCase):
                 self.assertEqual(json.loads(child.messages[-1][1]),dict(docs=1,updates=1,images=1,leaked=False))
                 self.assertNotIn("brief-marker",json.dumps(child.messages))
 
+    def test_explorer_drop_attaches_copies_without_changing_draft(self):
+        from PyQt5.QtCore import QMimeData, QPoint
+        from PyQt5.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QDragLeaveEvent
+        w = self.win
+        w.entry.setPlainText("Review both files")
+        w.entry.selectAll()
+        target = w.entry.viewport()
+        paths = [self.base/"design notes.md",self.base/"index.html"]
+        for file in paths:
+            file.write_text("Sample "+file.name)
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+        data.setText(str(paths[0]))
+        args = (QPoint(9,9),Qt.CopyAction | Qt.MoveAction,data,Qt.LeftButton,Qt.ShiftModifier)
+        enter = QDragEnterEvent(*args)
+        self.app.sendEvent(target,enter)
+        self.assertTrue(enter.isAccepted())
+        self.assertEqual(enter.dropAction(),Qt.CopyAction)
+        self.assertTrue(w.entry.property("fileDrag"))
+        self.app.sendEvent(target,QDragLeaveEvent())
+        self.assertFalse(w.entry.property("fileDrag"))
+        self.assertFalse(w.active.attachments)
+        for event in (QDragEnterEvent(*args),QDragMoveEvent(*args),QDropEvent(*args)):
+            self.app.sendEvent(target,event)
+            self.assertTrue(event.isAccepted())
+            self.assertEqual(event.dropAction(),Qt.CopyAction)
+        self.assertFalse(w.entry.property("fileDrag"))
+        self.assertEqual(w.entry.toPlainText(),"Review both files")
+        self.assertEqual([a["name"] for a in w.active.attachments],[f.name for f in paths])
+        self.wait(lambda:all("text" in a for a in w.active.attachments))
+        self.assertEqual([a["text"] for a in w.active.attachments],[f.read_text() for f in paths])
+        self.assertFalse(w.active.busy)
+        self.assertFalse(w.sessions[1].attachments)
+
+    def test_composer_refuses_move_only_file_drag(self):
+        from PyQt5.QtCore import QMimeData, QPoint
+        from PyQt5.QtGui import QDragEnterEvent
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(self.base/"report.txt"))])
+        event = QDragEnterEvent(QPoint(8,8),Qt.MoveAction,data,Qt.LeftButton,Qt.NoModifier)
+        self.app.sendEvent(self.win.entry.viewport(),event)
+        self.assertFalse(event.isAccepted())
+        self.assertFalse(self.win.entry.property("fileDrag"))
+
+    def test_attachment_limit_rejects_batch_without_partially_filling_draft(self):
+        from PyQt5.QtGui import QImage
+        w = self.win
+        image = QImage(10,10,QImage.Format_RGB32)
+        image.fill(Qt.black)
+        w.attach_files([image])
+        w.attach_files([image]*4)
+        self.assertEqual(len(w.active.attachments),1)
+        self.assertIn("up to 4",w.footer.text())
+
+    def test_narrow_meter_preserves_counts_in_tooltip(self):
+        w = self.win
+        w.active.used,w.active.limit = 18432,65536
+        w.render()
+        w.resize(1030,700)
+        self.app.processEvents()
+        self.assertEqual(w.context_label.text(),"28%")
+        self.assertIn("18,432",w.context_label.toolTip())
+        w.resize(1240,920)
+        self.app.processEvents()
+        self.assertIn("18,432",w.context_label.text())
+
+    def test_liminal_window_and_sidebar_match(self):
+        from PyQt5.QtWidgets import QLabel
+        self.assertEqual(self.win.windowTitle(), "Liminal Studio")
+        brand = next(label for label in self.win.findChildren(QLabel)
+                     if label.accessibleName() == self.win.windowTitle())
+        self.assertLessEqual(brand.pixmap().width(), brand.width())
+
+    def test_dot_matrix_preserves_agent_patterns_when_switching(self):
+        w = self.win
+        w.add_agent()
+        w.orb.clock.stop()
+        paper = w.log.viewport().palette().base().color()
+        self.assertGreater(paper.red(),paper.blue())
+        self.assertGreater(paper.lightness(),200)
+        self.assertLess(w.log.palette().text().color().lightness(),100)
+        samples = []
+        for i in (0,1,2,0):
+            w.select(i)
+            w.orb.motion[w.active.agent] = (0,0)
+            w.orb.elapsed = 4-i*1.4
+            image = w.orb.grab().toImage()
+            cx,cy = image.width()//2,image.height()//2
+            samples.append(image.copy(cx-32,cy-32,64,64))
+        self.assertEqual(samples[0],samples[3])
+        for i in range(3):
+            self.assertNotEqual(samples[i],samples[(i+1)%3])
+            self.assertTrue(all(samples[i].pixelColor(x,y).red() >= samples[i].pixelColor(x,y).blue()
+                                for x in range(64) for y in range(64)))
+
     def test_document_drop_removal_and_interrupt(self):
         from PyQt5.QtCore import QMimeData
         w = self.win

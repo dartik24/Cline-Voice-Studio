@@ -82,7 +82,7 @@ class LiveLog(QTextBrowser):
         if self.start_pos is None:
             return
         rect = self.cursorRect(self.tail())
-        tint = QColor("#83e8e7")
+        tint = QColor("#735334")
         tint.setAlpha(int(168+80*sin(perf_counter()*6)))
         painter = QPainter(self.viewport())
         painter.setPen(Qt.NoPen)

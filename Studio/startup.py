@@ -1,4 +1,4 @@
-"""Start the local model service and restore a running Voice Studio window."""
+"""Start the local model service and restore a running Liminal Studio window."""
 import ctypes
 from ctypes import wintypes
 import json
@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from PyQt5.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
-TITLE = "Cline Voice Studio"
+from identity import TITLE
 
 # Only these values may cross the settings file / process boundary.
 ENGINE_OPTIONS = {

@@ -8,6 +8,7 @@
 /.clinerules/*
 !/.clinerules/voice.md
 /ClineVoiceStudio/
+/LiminalStudio/
 /ClineAvatar/
 /history/
 /memory/

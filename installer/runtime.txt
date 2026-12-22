@@ -1,0 +1,4 @@
+# Embedded Python lacks the setuptools supplied by a standard 3.11 venv.
+# The pinned voice detector imports pkg_resources.
+setuptools==80.9.0 --hash=sha256:062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922
+msvc-runtime==14.44.35112 --hash=sha256:aba7fbe71897d25ed53fbb7f391e9f50289378a8a9ae218ba18530c663448391

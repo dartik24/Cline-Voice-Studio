@@ -13,9 +13,9 @@ FILTER = (
 )
 _SAMPLE = struct.Struct("dd")
 _COUNT = 48
-_levels = mmap.mmap(-1, _COUNT * _SAMPLE.size, tagname=r"Local\ClineVoiceStudio-VoiceLevels")
-READBACK_NAME = r"Local\ClineVoiceStudio-AvatarReadback"
-_stop = mmap.mmap(-1,16,tagname=r"Local\ClineVoiceStudio-McpStop")
+_levels = mmap.mmap(-1, _COUNT * _SAMPLE.size, tagname=r"Local\LiminalStudio-VoiceLevels")
+READBACK_NAME = r"Local\LiminalStudio-AvatarReadback"
+_stop = mmap.mmap(-1,16,tagname=r"Local\LiminalStudio-McpStop")
 
 
 def stop_standalone():

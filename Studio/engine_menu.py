@@ -5,7 +5,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
                              QMessageBox, QPushButton, QVBoxLayout)
 
-from engine import write_json
+from engine import APP, write_json
 from startup import ENGINE_OPTIONS, can_start, load_engine
 
 CACHE = "OLLAMA_KV_CACHE_TYPE"
@@ -43,6 +43,10 @@ class EngineDialog(QDialog):
         layout.setContentsMargins(24,20,24,20)
         layout.setSpacing(10)
         layout.addWidget(label("SETTINGS   /   ALL AGENTS","eyebrow"))
+        if (APP/"release.txt").is_file():
+            components = QPushButton("Downloads and application updates")
+            components.clicked.connect(self.configure_downloads)
+            layout.addWidget(components)
         layout.addWidget(label("Ollama startup","heading"))
         model = studio.active.model
         weights = self.service.quantizations.get(model)
@@ -95,6 +99,11 @@ class EngineDialog(QDialog):
         for field in self.fields.values():
             field.currentIndexChanged.connect(self.refresh)
         self.refresh()
+
+    def configure_downloads(self):
+        from installation import Setup
+        if Setup(self).exec_():
+            QMessageBox.information(self,"Settings","Restart Liminal Studio to use the updated components.")
 
     def cache_changed(self):
         if self.cache.currentData() in ("q8_0","q4_0"):

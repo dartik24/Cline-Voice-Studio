@@ -77,6 +77,8 @@ class Whisper(QObject):
             self.fail("Whisper stopped unexpectedly.")
 
     def fail(self,message):
+        if Path(__file__).with_name("release.txt").exists() and "Setup.cmd" in message:
+            message = "Whisper is unavailable. Open Settings and choose Downloads and application updates."
         pending = self.pending
         self.stop()
         message += " You can type or press Talk to retry."

@@ -1,4 +1,4 @@
-"""Process boundary and local transcript storage for Voice Studio."""
+"""Process boundary and local transcript storage for Liminal Studio."""
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -14,11 +14,12 @@ import uuid
 
 from PyQt5.QtCore import QObject, pyqtSignal
 from startup import ollama_url
+from identity import data_directory
 from skills import read_library
 from actions import LIVE
 
 APP = Path(__file__).resolve().parent
-DATA = Path(os.environ["LOCALAPPDATA"]) / "ClineVoiceStudio"
+DATA = data_directory()
 DEFAULT_MODEL = "gemma4:12b"
 
 

@@ -2,13 +2,10 @@
 import math
 
 from PyQt5.QtCore import QPointF, Qt
-from PyQt5.QtGui import QColor, QPen, QPolygonF, QRadialGradient
+from PyQt5.QtGui import QPainter, QPen, QPolygon, QRadialGradient
 
+from dot_matrix import INK, PAPER, PATTERNS, pattern
 from orb import tint
-
-
-def accent(index):
-    return QColor.fromHsv((187 + index * 83) % 360, 151, 252)
 
 
 def glow(p, point, radius, color, alpha):
@@ -81,14 +78,14 @@ def project(phase, t, energy, small):
     return vertices, [(vertices[len(rings)//2*24+i][3], v) for i, v in lights]
 
 
-def paint_shape(p, radius, ink, phase, t, energy, small=False, highlight=False):
-    """Light the visible facets using their rotated normals, then trace the silhouette."""
+def paint_shape(p, radius, agent, phase, t, energy, small=False, highlight=False):
+    """Light the projected facets with a screen of dots or lines tied to the agent."""
     p.save()
+    p.setRenderHint(QPainter.Antialiasing,False)
     radius *= 1 + .018*math.sin(2*t) + .036*energy
-    p.scale(radius, radius)
-    glow(p, QPointF(), 1.65 if small else 1.84, ink, 80 + energy*85 + 40*highlight)
     vertices, lights = project(phase, t, energy, small)
-    hue = ink.hue()
+    points = [(v[3]*radius).toPoint() for v in vertices]
+    style = (agent-1)%PATTERNS
     edges = set()
     faces = []
     for i in range(len(vertices)-24):
@@ -104,25 +101,31 @@ def paint_shape(p, radius, ink, phase, t, energy, small=False, highlight=False):
         length = math.sqrt(x*x+y*y+z*z)
         x, y, z = x/length, y/length, z/length
         rim = (1-min(1, facing/(5*length)))**2
-        diffuse = max(0, -.55*x-.72*y+.42*z)
-        shine = max(0, -.34*x-.43*y+.836*z)**24
-        bounce = max(0, .69*x+.68*y+.24*z)**6
-        light = min(1., .17+.41*diffuse+.42*shine+.49*rim+.31*bounce+.08*energy)
-        color = QColor.fromHslF(((hue+47*(1-diffuse)+23*bounce)%360)/360, .88, light)
-        faces.append((a[2]+c[2], color, QPolygonF([a[3], b[3], c[3], d[3]])))
+        diffuse = max(0, -.58*x-.62*y+.525*z)
+        shine = max(0, -.39*x-.41*y+.823*z)**22
+        bounce = max(0, .56*x+.70*y+.38*z)**6
+        density = .98-.78*diffuse-.37*shine-.22*bounce-.31*rim
+        level = max(0,min(16,round(density*16)))
+        polygon = QPolygon([points[i],points[j],points[j+24],points[i+24]])
+        faces.append((a[2]+c[2],level,polygon))
         edges.symmetric_difference_update(((i,j), (i,i+24), (j,j+24), (i+24,j+24)))
 
-    for _, color, polygon in sorted(faces, key=lambda face: face[0]):
-        p.setPen(QPen(color.lighter(116), .65/radius))
-        p.setBrush(color)
+    for _, level, polygon in sorted(faces,key=lambda face: face[0]):
+        brush = pattern(style,level,small)
+        p.setPen(QPen(brush,1))
+        p.setBrush(brush)
         p.drawPolygon(polygon)
     p.setBrush(Qt.NoBrush)
-    for width, alpha in ((.09, 42), (.018, 210)):
-        p.setPen(QPen(tint(ink.lighter(135), alpha), width, Qt.SolidLine, Qt.RoundCap))
-        for i, j in edges:
-            p.drawLine(vertices[i][3], vertices[j][3])
-    for point, strength in lights:
-        glow(p, point, .16+.36*strength, ink, 225*strength)
-        p.setBrush(QColor("#efffff"))
-        p.drawEllipse(point, .065*strength, .065*strength)
+    p.setPen(QPen(INK,2 if highlight or not small else 1))
+    for i,j in edges:
+        p.drawLine(points[i],points[j])
+    for point,strength in lights:
+        if strength<.14:
+            continue
+        tip = (point*radius).toPoint()
+        span = max(2,round(strength*radius*.15))
+        for offset,color in ((1,INK),(0,PAPER)):
+            half = span+offset
+            p.fillRect(tip.x()-half,tip.y()-1-offset,2*half+1,3+2*offset,color)
+            p.fillRect(tip.x()-1-offset,tip.y()-half,3+2*offset,2*half+1,color)
     p.restore()

@@ -51,7 +51,7 @@ class Performance(QWidget):
 
     def expand(self,expanded):
         self.details.setVisible(expanded)
-        self.toggle.setText(("▴  " if expanded else "▾  ")+self.title)
+        self.toggle.setText(("[-]  " if expanded else "[+]  ")+self.title)
 
     def show_turn(self, turn):
         if turn is None:
@@ -72,8 +72,8 @@ class Performance(QWidget):
             cells = []
             for name in labels:
                 number = f"{values[name]:,} ms" if name in values else "—"
-                cells.append(f'<td>{name}</td><td align="right" style="color:#83e8e7">{number}</td>')
+                cells.append(f'<td>{name}</td><td align="right" style="color:#473827">{number}</td>')
             rows.append("<tr>"+'<td width="14"></td>'.join(cells)+"</tr>")
         if "Queue wait" in values:
-            rows.append(f'<tr><td>Queue wait</td><td align="right" style="color:#83e8e7">{values["Queue wait"]:,} ms</td></tr>')
+            rows.append(f'<tr><td>Queue wait</td><td align="right" style="color:#473827">{values["Queue wait"]:,} ms</td></tr>')
         self.details.setText('<table width="100%" cellspacing="2">'+''.join(rows)+'</table>')

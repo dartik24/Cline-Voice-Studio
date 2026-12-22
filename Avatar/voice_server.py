@@ -19,7 +19,7 @@ import speech_meter
 from spoken import speech_text
 from segments import speech_parts, SPEECH_SPEED
 
-MODEL = Path(__file__).resolve().parents[1] / "models/piper/en_US-lessac-medium.onnx"
+MODEL = Path(os.environ.get("LIMINAL_PIPER_DIR", Path(__file__).resolve().parents[1]/"models/piper")) / "en_US-lessac-medium.onnx"
 
 
 @lru_cache(maxsize=1)

@@ -179,18 +179,18 @@ class AgentTools(QDialog):
             row.chat.setEnabled(enabled and tool not in MANUAL)
             row.global_auto.setEnabled(tool not in MANUAL)
             if not enabled:
-                text,color = "Disabled","#8799b1"
+                text,color = "Disabled","#6c5e48"
             elif self.session.mode == "plan" and tool not in READ_ONLY:
-                text,color = "Act only","#8799b1"
+                text,color = "Act only","#6c5e48"
             elif tool in HOST and not tool_enabled("run_commands",settings):
-                text,color = "Needs global","#ffd498"
+                text,color = "Needs global","#735334"
             elif tool in MANUAL:
-                text,color = "Always ask","#ffd498"
+                text,color = "Always ask","#735334"
             elif auto_approved(tool,settings,overrides,defaults):
-                text,color = "Auto-approve","#83e8e7"
+                text,color = "Auto-approve","#211c15"
                 auto += 1
             else:
-                text,color = "Ask first","#ffd498"
+                text,color = "Ask first","#735334"
             row.effective.setText(text)
             row.effective.setStyleSheet("color:"+color)
         enabled = sum(row.enabled.isChecked() for row in self.rows.values())

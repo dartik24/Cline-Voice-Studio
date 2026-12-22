@@ -8,6 +8,8 @@ from zipfile import ZipFile
 
 LIMIT = 12_000
 MB = 1024 * 1024
+TEXT_ATTACHMENTS = (".txt",".md",".json",".csv",".tsv",".log",
+                    ".html",".htm",".css",".js",".mjs",".jsx",".ts",".tsx",".py")
 
 
 class DocumentError(Exception):
@@ -115,7 +117,7 @@ def extract(tool, path, options):
                 raise DocumentError("Office document exceeds the extraction limit.")
     if tool=="attachment":
         ext = path.suffix.lower()
-        if ext in (".txt",".md",".json",".csv",".tsv",".log"):
+        if ext in TEXT_ATTACHMENTS:
             with path.open(encoding="utf-8-sig") as source:
                 text = source.read(LIMIT+1)
             if not text.strip() or "\0" in text:

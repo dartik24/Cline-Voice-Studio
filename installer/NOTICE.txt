@@ -1,0 +1,13 @@
+Liminal Studio includes separately licensed third-party components.
+
+Python 3.11.9     https://www.python.org/downloads/release/python-3119/
+Node.js 24.15.0   https://github.com/nodejs/node/blob/v24.15.0/LICENSE
+FFplay 8.0.1      https://github.com/GyanD/codexffmpeg/releases/tag/8.0.1
+FFmpeg sources    https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz
+PyQt5             https://www.riverbankcomputing.com/software/pyqt/
+Piper             https://github.com/OHF-Voice/piper1-gpl
+
+See the runtime licenses under .venv/Scripts, Python package metadata under
+.venv/Lib/site-packages, and dependency licenses under Studio/node_modules.
+The application license does not replace third-party terms. Downloaded models
+have their own licenses. Review the selected models before use.

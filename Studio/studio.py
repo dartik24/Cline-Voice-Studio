@@ -12,8 +12,8 @@ from time import perf_counter
 from collections import deque
 from typing import NamedTuple
 
-from PyQt5.QtCore import Qt, QEvent, QLockFile, QTimer, pyqtSignal
-from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5.QtCore import Qt, QDir, QEvent, QLockFile, QTimer, pyqtSignal
+from PyQt5.QtGui import QIcon, QPalette
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
                              QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                              QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
@@ -22,9 +22,9 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
 from engine import APP, DATA, DEFAULT_MODEL, Runtime, Session, Roster, history, write_json
 from permissions import AgentTools, TOOLS, READ_ONLY, allowed, load_defaults, tool_enabled
 from permissions import EXTRA, HOST, KINDS, MANUAL
-from startup import TITLE, Ollama, can_start, focus_window
+from startup import Ollama, can_start, focus_window
 from engine_menu import EngineDialog
-from identity import set_taskbar_identity, shell_icon
+from identity import TITLE, set_taskbar_identity, shell_icon
 from workspaces import MergeReview, discard, forget_copy, keep_copy
 from memory import Memory, command, project_save_requested, project_summary
 from memory_dialog import MemoryDialog
@@ -41,7 +41,8 @@ from skills import SkillsDialog, selected as selected_skills
 sys.path.insert(0, str(APP.parent/"Avatar"))
 from spoken import speech_text, Sentences
 from conversation import capture
-from orbit import Orbit, accent
+from orbit import Orbit
+from dot_matrix import ACCENT, MUTED, PixelListDelegate, agent_icon, elide, pixel_title
 from narration import Narrator
 
 VOICE_STATUS = "Local Whisper   /   Piper speech with Windows fallback"
@@ -94,6 +95,50 @@ class Composer(QPlainTextEdit):
     submit = pyqtSignal()
     attach = pyqtSignal(list)
 
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.setProperty("fileDrag",False)
+
+    def highlight_drop(self, active):
+        if active != self.property("fileDrag"):
+            self.setProperty("fileDrag",active)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.viewport().update()
+
+    def file_drag(self, event):
+        # Explorer may propose Move. Attaching a file must never transfer ownership.
+        if not any(url.isLocalFile() for url in event.mimeData().urls()):
+            return False
+        if not self.isReadOnly() and event.possibleActions() & Qt.CopyAction:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+        return True
+
+    def dragEnterEvent(self,event):
+        if self.file_drag(event):
+            self.highlight_drop(event.isAccepted())
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self,event):
+        if not self.file_drag(event):
+            super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self,event):
+        self.highlight_drop(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self,event):
+        self.highlight_drop(False)
+        if not self.file_drag(event):
+            super().dropEvent(event)
+        elif event.isAccepted():
+            self.insertFromMimeData(event.mimeData())
+
     def canInsertFromMimeData(self, data):
         return data.hasImage() or any(url.isLocalFile() for url in data.urls()) or super().canInsertFromMimeData(data)
 
@@ -141,7 +186,12 @@ class Studio(QWidget):
         self.starting = discover
         self.resize(1190, 830)
         self.setMinimumSize(1030, 700)
+        QDir.setSearchPaths("studio",[str(APP)])
         self.setStyleSheet((APP/"studio.qss").read_text(encoding="utf-8"))
+        self.default_workspace = APP.parent/"task"
+        if (APP/"release.txt").is_file():
+            self.default_workspace = data/"projects"/"Starter"
+            self.default_workspace.mkdir(parents=True,exist_ok=True)
         self.history_dir = data/"history"
         self.history_dir.mkdir(parents=True, exist_ok=True)
         self.memory = Memory(data)
@@ -220,8 +270,8 @@ class Studio(QWidget):
     def update_gpu(self,total,free):
         self.vram = total
         self.free_vram = free
-        self.gpu.setText(f"GPU   {free/1024:.1f} / {total/1024:.0f} GiB free")
-        self.gpu.setStyleSheet("color:#ffbc75" if free<1536 else "")
+        self.gpu.setText(f"GPU {free/1024:.1f}/{total/1024:.0f} GiB free")
+        self.gpu.setStyleSheet("color:#843821" if free<1536 else "")
         self.gpu.setToolTip("Low GPU memory. Additional models may run partly on CPU." if free<1536
                             else "Free and total memory on the first NVIDIA GPU. Refreshed every 30 seconds.")
 
@@ -251,11 +301,13 @@ class Studio(QWidget):
         side.setContentsMargins(18, 22, 18, 20)
         side.setSpacing(9)
         brand = QHBoxLayout()
-        brand.setSpacing(9)
+        brand.setSpacing(6)
         logo = QLabel()
         logo.setPixmap(self.windowIcon().pixmap(32, 32))
         brand.addWidget(logo)
-        brand.addWidget(label("Voice Studio", "brand"), 1)
+        title = label("", "brand")
+        pixel_title(title,TITLE,brand=True)
+        brand.addWidget(title,1)
         self.memory_button = button("Memory", self.show_memory,"compact")
         brand.addWidget(self.memory_button)
         self.settings_button = button("Settings",self.show_settings,"compact")
@@ -263,7 +315,7 @@ class Studio(QWidget):
         brand.addWidget(self.settings_button)
         side.addLayout(brand)
         stats = QHBoxLayout()
-        stats.addWidget(label("CLINE   /   LOCAL SDK", "eyebrow"))
+        stats.addWidget(label("CLINE / LOCAL SDK", "eyebrow"))
         stats.addStretch()
         self.gpu = label("", "soft")
         stats.addWidget(self.gpu)
@@ -292,6 +344,7 @@ class Studio(QWidget):
         side.addSpacing(9)
         side.addWidget(label("RECENT SESSIONS", "eyebrow"))
         self.recent = QListWidget()
+        self.recent.setItemDelegate(PixelListDelegate(self.recent))
         self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.recent.itemClicked.connect(self.restore)
         self.recent.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -330,7 +383,7 @@ class Studio(QWidget):
         row.addWidget(label("Ollama", "soft"))
         self.model = QComboBox()
         self.model.setEditable(True)
-        self.model.setMinimumWidth(210)
+        self.model.setMinimumWidth(164)
         self.model.setInsertPolicy(QComboBox.NoInsert)
         self.model.editTextChanged.connect(self.change_model)
         row.addWidget(self.model)
@@ -422,17 +475,21 @@ class Studio(QWidget):
         main.addLayout(files)
         self.entry = Composer()
         self.entry.setPlaceholderText("Message or drop files here   /   Shift+Enter for a new line")
+        palette = self.entry.palette()
+        palette.setColor(QPalette.PlaceholderText,MUTED)
+        self.entry.setPalette(palette)
         self.entry.setFixedHeight(80)
         self.entry.submit.connect(self.submit)
         self.entry.attach.connect(self.attach_files)
         composer = QHBoxLayout()
         composer.addWidget(self.entry,1)
         self.attach_button = button("Attach",self.choose_attachments)
-        self.attach_button.setToolTip("Attach documents or images. You can also paste a screenshot.")
+        self.attach_button.setToolTip("Drop documents, source files or images into the message box, or paste a screenshot.")
         composer.addWidget(self.attach_button)
         main.addLayout(composer)
         toolbar = QHBoxLayout()
-        self.talk_button = button("Talk   [Space]", self.talk)
+        toolbar.setSpacing(6)
+        self.talk_button = button("Talk [Space]", self.talk)
         toolbar.addWidget(self.talk_button)
         self.read_aloud = QCheckBox("Read replies")
         self.read_aloud.setChecked(True)
@@ -468,18 +525,25 @@ class Studio(QWidget):
 
     def attach_files(self, files):
         s = self.active
+        if self.recording:
+            self.footer.setText("Finish recording before attaching files.")
+            return
+        if len(s.attachments)+len(files)>MAX_FILES:
+            self.footer.setText(f"Attach up to {MAX_FILES} files per message.")
+            return
         if not any("image" in a for a in s.attachments) and not s.vision:
             s.vision_model = None
-        try:
-            for source in files:
-                if len(s.attachments)>=MAX_FILES:
-                    raise ValueError(f"Attach up to {MAX_FILES} files per message.")
+        errors = []
+        for source in files:
+            try:
                 item = (prepare_file(self,source,self.render) if isinstance(source,str) else
                         picture(f"Pasted {len(s.attachments)+1}.png",source))
                 s.attachments.append(item)
-        except (OSError,ValueError) as exc:
-            self.footer.setText(str(exc))
+            except (OSError,ValueError) as exc:
+                errors.append(str(exc))
         self.render()
+        if errors:
+            self.footer.setText(errors[0])
         self.entry.setFocus()
 
     def remove_attachment(self,index):
@@ -513,11 +577,11 @@ class Studio(QWidget):
                     status = "Checking image support…"
             elif "text" not in item:
                 status = status or "Reading document…"
-                prefix = "… "
+                prefix = "... "
             elif item.get("partial"):
                 prefix = "Excerpt · "
             width = min(390,570//len(s.attachments)-44)
-            name = chip.fontMetrics().elidedText(prefix+item["name"],Qt.ElideMiddle,width)
+            name = elide(chip.fontMetrics(),prefix+item["name"],width,Qt.ElideMiddle)
             chip.setText(name.replace("&","&&")+"  ×")
             chip.setToolTip("Remove "+item["name"]+(" (excerpt only)" if item.get("partial") else ""))
         note = status or ("Files marked Excerpt will send only the first part." if
@@ -647,7 +711,7 @@ class Studio(QWidget):
         hint = "Children inherit their parent's skills." if self.active.parent_id else "Manage skills for this agent"
         self.skills_button.setToolTip("\n".join([hint]+["/"+row["name"] for row in skills]))
         if self.active.mode=="chat":
-            self.tools_button.setText("Chat • Tools off")
+            self.tools_button.setText("Chat / Tools off")
             self.tools_button.setToolTip("Switch to Act or Plan to use tools.")
             self.tools_button.setEnabled(False)
             return
@@ -658,9 +722,9 @@ class Studio(QWidget):
         if self.catalog:
             tools.intersection_update(self.catalog)
             enabled = sum(tool_enabled(name,settings) for name in self.catalog)
-            self.tools_button.setText(f"Tools and approvals   {enabled}/{len(self.catalog)}")
+            self.tools_button.setText(f"Tools  {enabled}/{len(self.catalog)}")
             automatic = ", ".join(TOOLS[t] for t in TOOLS if t in tools) or "None"
-            self.tools_button.setToolTip(f"{self.active.name} / Auto-approved tools\n{automatic}")
+            self.tools_button.setToolTip(f"Tools and approvals / {self.active.name}\nAuto-approved tools: {automatic}")
             if self.active.parent_id:
                 self.tools_button.setText(f"Tools from Agent {self.active.parent_agent:02}")
                 self.tools_button.setToolTip("Edit permissions on the parent. Children cannot delegate or run global commands.")
@@ -866,8 +930,7 @@ class Studio(QWidget):
         self.read_aloud.blockSignals(True)
         self.read_aloud.setChecked(s.agent not in self.roster.muted)
         self.read_aloud.blockSignals(False)
-        self.heading.setText(s.name)
-        self.heading.setStyleSheet(f"color:{accent(s.agent-1).name()}")
+        pixel_title(self.heading,s.name)
         self.entry.setPlainText(s.draft)
         self.entry.moveCursor(self.entry.textCursor().End)
         self.model.setEditText(s.model)
@@ -895,12 +958,12 @@ class Studio(QWidget):
         self.audio_label()
         pending = next((c for c in self.children_of(s) if c.requests),None)
         self.status.setText(f"{pending.name} needs approval" if pending else s.status)
-        self.status.setToolTip("Select the amber child to review its request." if pending else "")
+        self.status.setToolTip(f"Select {pending.name} to review its request." if pending else "")
         self.welcome.setVisible(not s.messages)
         self.log.setVisible(bool(s.messages))
         self.new_button.setEnabled(not (s.busy or listening or s.parent_id or child_busy))
         folder_name = (Path(s.folder).name or s.folder) if s.folder else "Choose workspace"
-        self.workspace.setText("Folder   /   " + self.workspace.fontMetrics().elidedText(folder_name, Qt.ElideMiddle, 118))
+        self.workspace.setText("Folder / " + elide(self.workspace.fontMetrics(),folder_name,114,Qt.ElideMiddle))
         self.workspace.setToolTip(f"Source folder for this chat's private copy\n{s.folder}" if s.folder
                                   else "Choose a folder to copy for this chat")
         self.sandbox_button.setEnabled(s.sandboxed)
@@ -915,9 +978,9 @@ class Studio(QWidget):
             w.setEnabled(not (s.parent_id or s.busy or listening or s.ready or s.sandboxed))
         self.mode.setEnabled(not (s.busy or listening or s.parent_id or child_busy))
         self.cancel_button.setVisible(s.busy or s.queued)
-        self.cancel_button.setText("Cancel group" if s.batch else "Cancel compression" if s.manual_compression else "Cancel task")
+        self.cancel_button.setText("Cancel group" if s.batch else "Cancel" if s.manual_compression else "Cancel task")
         self.cancel_button.setEnabled(not s.stopping)
-        self.talk_button.setText("Cancel recording" if listening else "Talk   [Space]")
+        self.talk_button.setText("Cancel recording" if listening else "Talk [Space]")
         self.talk_button.setEnabled(not (s.stopping or locked or self.applying_engine))
         self.send_button.setText("Interrupt" if s.busy else "Send")
         self.send_button.setToolTip("Stop this turn and send a correction" if s.busy else "Send this task")
@@ -941,7 +1004,7 @@ class Studio(QWidget):
                 title = {"web_search":"Search the web using DuckDuckGo",
                          "delete_children":"child deletion",
                          "delegate_tasks":"Assign child tasks"}.get(req["tool"],EXTRA.get(req["tool"],req["tool"]))
-                self.review_title.setText(f"{s.name}   /   Review {title}")
+                self.review_title.setText(f"{s.name}   /   "+(title if req["tool"]=="delegate_tasks" else "Review "+title))
                 if req["tool"]=="delete_children":
                     children = self.deletion_targets(s,req)
                     preview = ("Delete chats, private memory and all unmerged work for "
@@ -994,17 +1057,17 @@ class Studio(QWidget):
         s = self.active
         if index in s.action_details:
             expanded = index in s.expanded_actions
-            arrow = "&#9662;" if expanded else "&#9656;"
-            tint = "#ffabb0" if "failed" in text.lower() or "Rejected" in text else "#82dce8"
+            arrow = "[-]" if expanded else "[+]"
+            tint = "#843821" if "failed" in text.lower() or "Rejected" in text else "#473827"
             body = (f'<a href="action:{s.id}:{index}" style="color:{tint};text-decoration:none">'
-                    f'{arrow} &nbsp;{html.escape(text)}</a> &nbsp; <span style="color:#9db0cb">{s.name}</span>')
+                    f'{arrow} &nbsp;{html.escape(text)}</a> &nbsp; <span style="color:#735334">{s.name}</span>')
             if expanded:
                 detail = html.escape(s.action_details[index]).replace("\n","<br>")
                 body += (f'<p style="margin-left:18px;white-space:pre-wrap;font-family:Consolas;'
-                         f'color:#c1d3e9">{detail}</p>')
+                         f'color:#473827">{detail}</p>')
             self.log.append(body)
             return
-        color = {"You":"#aabedb", "Cline":accent(self.active.agent-1).name()}.get(role, "#ffcb88")
+        color = {"You":"#735334", "Cline":ACCENT.name()}.get(role, "#473827")
         owner = self.active.name + (" (Legacy)" if self.active.legacy else "")
         author = owner if role == "Cline" else f"{role}   /   {owner}"
         body = html.escape(text).replace("\n", "<br>")
@@ -1013,7 +1076,7 @@ class Studio(QWidget):
 
     def show_preview(self,s,text,immediate=False):
         if s is self.active and text:
-            self.log.stream(s.name,accent(s.agent-1),text,immediate=immediate)
+            self.log.stream(s.name,ACCENT,text,immediate=immediate)
 
     def clear_preview(self,s):
         s.preview = ""
@@ -1094,7 +1157,7 @@ class Studio(QWidget):
             if child.reusable_child:
                 latest[child.parent_agent] = by_id[child.parent_id]
         for number in sorted(self.roster.numbers):
-            folder = str(APP.parent/"task") if number == 1 else ""
+            folder = str(self.default_workspace) if number == 1 else ""
             self.sessions.append(latest.get(number) or Session(folder, agent=number))
         self.sessions.extend(children)
 
@@ -1116,13 +1179,11 @@ class Studio(QWidget):
             item = self.items[s.id] = QListWidgetItem()
             item.setData(Qt.UserRole, s.id)
             item.setData(Qt.UserRole + 1, s.agent)
-            dot = QPixmap(9, 9)
-            dot.fill(accent(s.agent-1))
-            item.setIcon(QIcon(dot))
+            item.setIcon(agent_icon(s.agent))
         owner = s.name + (" (Legacy)" if s.legacy else "")
         if s.parent_id:
-            owner += f"  /  Child of {s.parent_agent:02}"
-        item.setText(f"{owner}   /   {s.title}")
+            owner += f" / Child of {s.parent_agent:02}"
+        item.setText(f"{owner} / {s.title}")
         info = "\nOriginal agent unknown. Assigned a shape for this chat." if s.legacy else ""
         copy = f"\n{self.sandbox_path(s)}" if s.sandboxed else ""
         item.setToolTip(f"{owner}\n{s.title}\n{s.folder}{copy}{info}")
@@ -1350,7 +1411,7 @@ class Studio(QWidget):
         for row in self.roster.skills.values():
             row["agents"].pop(str(agent.agent),None)
         if not self.sessions:
-            self.sessions.append(Session(str(APP.parent/"task"), agent=self.next_number()))
+            self.sessions.append(Session(str(self.default_workspace), agent=self.next_number()))
         self.orb.reset_satellites()
         if selected is agent:
             self.entry.clear()
@@ -1366,6 +1427,11 @@ class Studio(QWidget):
         if s.messages:
             self.save(s)
         self.show_context(s, bool(self.recording))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if self.sessions and (event.oldSize().width()<1150)!=(event.size().width()<1150):
+            self.show_context(self.active,bool(self.recording))
 
     def show_context(self, s, listening):
         self.recent_only.setChecked(s.recent_only)
@@ -1386,10 +1452,13 @@ class Studio(QWidget):
             reading = f"{s.limit:,} tokens"
         if used and s.limit:
             reading = f"{'~' if estimated else ''}{used:,} / {s.limit:,}   {percent}%"
-        self.context_label.setText("Compressing..." if s.compressing else reading)
+        shown = reading
+        if self.width()<1150:
+            shown = f"{percent}%" if used and s.limit else "Waiting" if s.ready else "New"
+        self.context_label.setText("Compressing" if s.compressing else shown)
         tip = ("Estimated after compression" if estimated else "Last request with this setting plus generated tokens")
         for widget in (self.context_bar, self.context_label):
-            widget.setToolTip(f"{s.name}   /   {tip}. Full chat history is retained.")
+            widget.setToolTip(f"{s.name}   /   {reading}\n{tip}. Full chat history is retained.")
 
     def compress(self):
         s = self.active
@@ -2223,7 +2292,7 @@ class Studio(QWidget):
         self.render()
 
     def exit_choice(self, children):
-        box = QMessageBox(QMessageBox.Question,"Close Studio?",
+        box = QMessageBox(QMessageBox.Question,f"Close {TITLE}?",
                           "Keep working copies for your saved chats?",
                           QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,self)
         box.button(QMessageBox.Save).setText("Keep sandboxes")
@@ -2332,13 +2401,17 @@ if __name__ == "__main__":
     if not lock.tryLock(100):
         valid, pid, _, _ = lock.getLockInfo()
         if not valid or not focus_window(pid):
-            QMessageBox.information(None, TITLE, "Voice Studio is already starting or open.")
+            QMessageBox.information(None, TITLE, f"{TITLE} is already starting or open.")
             sys.exit(0)
         # Relaunching the shortcut can also recover a stopped local service.
         service = Ollama(settings_path=DATA/"engine.json")
         service.finished.connect(lambda *_: app.quit())
         service.check()
         sys.exit(app.exec_())
+    if (APP/"release.txt").is_file():
+        from installation import prepare
+        if not prepare(app):
+            sys.exit(0)
     window = Studio()
     window.show()
     sys.exit(app.exec_())

@@ -1,16 +1,16 @@
-# Studio guide
+# Liminal Studio guide
 
-[Install](../README.md#install-on-windows) | [Update](../README.md#updating-an-existing-checkout) | [Attachments](#chat-attachments) | [Child agents](#delegating-work) | [Sandboxes](#private-sandboxes) | [Context](#context-usage) | [Memory](#persistent-memory) | [Approvals](#tool-approvals)
+[Install](../README.md#install-on-windows) | [Update](../README.md#updating-the-installed-app) | [Attachments](#chat-attachments) | [Child agents](#delegating-work) | [Sandboxes](#private-sandboxes) | [Context](#context-usage) | [Memory](#persistent-memory) | [Approvals](#tool-approvals)
 
 ## Using Studio
 
 1. Studio checks `http://127.0.0.1:11434/api/tags` by default. Set `OLLAMA_HOST` before launch to choose a different server for model discovery, chat and context management. Studio can start Ollama automatically on a local HTTP loopback address. Start remote servers and HTTPS proxies separately. A remote endpoint receives model inputs and disables automatic exchange summaries. Studio waits for the model list before enabling Send. Ollama stays available after Studio closes. Saved chats retain their model.
-2. On a fresh setup, Agent 01 starts in the existing `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change the folder or model after a conversation starts.
+2. On a fresh install, Agent 01 starts in `projects\Starter` under the [local data folder](#local-data-folder). Source checkouts use the repository’s `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change the folder or model after a conversation starts.
 3. All modes can speak while the model is writing. **Chat** disables all agent tools. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
 4. Press **Space** with an empty composer, or click the center shape and pause after speaking. A second press cancels recording. Speech sends automatically when the input is empty. With an existing draft, the transcript is appended for review. **Enter** sends and **Shift+Enter** adds a line.
-5. Hover over a small numbered shape to see its agent and status. Click it to bring that agent to the center. All shapes use the same animated 3D geometry. Two glowing trails circle a thinking agent. A single moving dot indicates tool use, and an amber ring indicates an approval request. **+ Agent** takes the lowest unused number starting at 01. Reusing a number creates a fresh agent with default audio settings. Agents keep their own drafts, chat and approval requests. Switching is locked during recording and transcription to avoid sending to the wrong agent.
+5. Hover over a small numbered shape to see its agent and status. Click it to bring that agent to the center. All shapes use the same animated 3D geometry. Two trails circle a thinking agent. A single moving dot indicates tool use, and an exclamation mark flags a pending approval. **+ Agent** takes the lowest unused number starting at 01. Reusing a number creates a fresh agent with default audio settings. Agents keep their own drafts, chat and approval requests. Switching is locked during recording and transcription to avoid sending to the wrong agent.
 6. **Interrupt** stops the current turn and sends your correction after the turn stops. **Cancel task** stops work without a follow-up. **Proceed while running** asks the SDK to detach a foreground command when supported. Cancellation cannot undo changes already made.
-7. **Recent sessions** shows the agent number and color for each chat. Click a chat to open it on its own agent. Wait for that agent to finish before opening an older chat on it. Studio restores the most recent conversation per agent at startup without starting a new task. Older records without agent IDs are labeled **Legacy** and each gets a separate shape. Their original identities are unknown. Studio stores chat and SDK state locally in `%LOCALAPPDATA%\ClineVoiceStudio`. History can contain sensitive prompts and tool output. Opening a conversation does not replay old audio.
+7. **Recent sessions** shows the agent number and shading pattern for each chat. Six patterns repeat by agent number. Click a chat to open it on its own agent. Wait for that agent to finish before opening an older chat on it. Studio restores the most recent conversation per agent at startup without starting a new task. Older records without agent IDs are labeled **Legacy** and each gets a separate shape. Their original identities are unknown. Studio keeps chat and SDK state in its [local data folder](#local-data-folder). History can contain sensitive prompts and tool output. Opening a conversation does not replay old audio.
 
 Independent agents can work concurrently. Studio runs one model request at a time. Waiting for approval, using a tool or waiting for child reports frees the model for other agents. A parent runs its children sequentially. Closing Studio stops active agents.
 
@@ -20,7 +20,7 @@ The status beside the agent name follows the current action. Hover over a smalle
 
 ### Ollama startup
 
-Open **Settings** beside **Memory**. The options apply to all agents and other apps using the same Ollama server. Studio stores your choices in `%LOCALAPPDATA%\ClineVoiceStudio\engine.json`. **Inherit** keeps your environment or Ollama defaults. **Reset** selects Inherit for every row. Save to keep that change.
+Open **Settings** beside **Memory**. The options apply to all agents and other apps using the same Ollama server. Studio stores your choices in `engine.json` in the [local data folder](#local-data-folder). **Inherit** keeps your environment or Ollama defaults. **Reset** selects Inherit for every row. Save to keep that change.
 
 ![Example startup settings with Q8 cache precision and Flash Attention enabled](ollama-settings.png)
 
@@ -48,11 +48,11 @@ Automatic memory summaries wait for active turns to finish. If a new turn starts
 
 ## Chat attachments
 
-Click **Attach** beside the message box, drop files into it, or paste a screenshot with **Ctrl+V**. Add a typed or spoken question and send. Sending files alone asks the model to describe them. Each agent keeps its own attachments while you switch between drafts. Click a filename with **×** to remove it before sending.
+Click **Attach** beside the message box, drag files from Explorer onto the message box until the dashed border appears, or paste a screenshot with **Ctrl+V**. Dropping files leaves the originals in place and keeps your draft unsent. Add a typed or spoken question and send. Sending files alone asks the model to describe them. Each agent keeps its own attachments while you switch between drafts. Click a filename with **×** to remove it before sending.
 
 Attach up to four files per message, each up to 32 MiB.
 
-* **Documents** work with text models. Studio extracts up to 12,000 characters per file locally. It reads embedded text from the first 50 PDF pages, 100 nonempty DOCX paragraphs, 15 PPTX slides or 100 rows and 32 columns of the first XLSX sheet. It also reads UTF-8 TXT, Markdown, CSV, TSV, JSON and LOG files. **Excerpt** warns that part of a document may be omitted. For a scan, attach page images or a searchable PDF.
+* **Documents** work with text models. Studio extracts up to 12,000 characters per file locally. It reads embedded text from the first 50 PDF pages, 100 nonempty DOCX paragraphs, 15 PPTX slides or 100 rows and 32 columns of the first XLSX sheet. It also reads UTF-8 TXT, Markdown, CSV, TSV, JSON and LOG files. Studio reads HTML, CSS, JavaScript (`.js`, `.mjs`, `.jsx`), TypeScript (`.ts`, `.tsx`) and Python (`.py`) attachments as UTF-8 text without running them. **Excerpt** warns that part of a document may be omitted. For a scan, attach page images or a searchable PDF.
 * **Images** can be PNG, JPEG, WebP or BMP, up to 32 megapixels. Studio scales the longest side to at most 1,600 pixels. Send stays disabled until Ollama reports vision support for the selected model. Change the model before the first turn, or start a new chat with a vision model if the current chat is locked to a text model.
 
 Attachments go to the selected model as part of your message. Selecting a file grants access to its contents for this conversation, without adding it to the sandbox or granting access to its folder. Studio displays filenames in the transcript. Cline can retain attachment contents in its session history. Answers and memory summaries may mention what the model learned from a file.
@@ -76,7 +76,7 @@ Shared attachments use part of each child's context window on every request. **C
 1. Choose the agent that should coordinate the work. In **Act**, open **Tools and approvals**, enable **Delegate tasks** and save. This is off by default. Leave approval on **Ask first** to review assignments before Studio creates children.
 2. Try “Delegate two tasks. Have one child inspect the folder structure and the other review the tests. Summarize their findings.” The model decides whether to call the tool. It can submit one batch per turn, with up to three open children per parent chat. In later prompts, ask it to continue with the same children or name one by number. For example, “Have Agent 04 continue its test review and suggest two more cases.” The approval preview shows which child will handle each assignment.
 3. A new child gets the parent's model, its own conversation and a copy of the parent's current sandbox when it starts. A returning child keeps its existing conversation and working copy, including unmerged edits. Later changes in the parent sandbox do not automatically appear in that copy. Children run one at a time within a group. They receive their assignment, relevant project and global memory, and their own notes. They do not inherit the entire parent transcript or private notes. Children cannot delegate or run global commands. Other tool restrictions and auto-approvals follow the parent. Change these on the parent.
-4. Look for the gold crown to find the parent. When centered, it also carries a **PARENT** label. Glowing lines connect it to its children. Select a numbered shape to inspect its assignment or interrupt running work. An amber ring indicates a request for approval. Child replies start muted. The parent announces approval requests and receives a report of up to 4,000 characters per child. Expand the status rows in the parent chat or open each child for its full reply.
+4. Look for the pixel crown to find the parent. When centered, it also carries a **PARENT** label. Lines connect it to its children. Select a numbered shape to inspect its assignment or interrupt running work. An exclamation mark flags a child waiting for approval. Child replies start muted. The parent announces approval requests and receives a report of up to 4,000 characters per child. Expand the status rows in the parent chat or open each child for its full reply.
 5. After the group finishes, select a child and click **To parent...** to review its changes. Accepted files go into the parent sandbox. Conflicting files stay blocked. Repeat for the other children. Ask the parent to inspect or test the combined files. Only the parent's **Merge...** applies the changes to your original project.
 
 Studio gives the parent a current list of its open children and their latest assignments. By default, **Delegate tasks** reuses idle children in roster order and creates new ones for any remaining work. The parent can also request a fresh child if there is room. To free a slot, review and merge the child's work first, then end its task.
@@ -97,7 +97,7 @@ Use **Cancel task** on a child to stop that assignment or **Cancel group** on th
 
 ## Private sandboxes
 
-Choose the project folder you want the agent to start from. On the first task, Studio copies files to `%LOCALAPPDATA%\ClineVoiceStudio\sandboxes\<chat ID>`. Two agents can start from the same project without sharing their edits. The copy stays available after a reply, while switching agents or chats, and when interrupting with a correction.
+Choose the project folder you want the agent to start from. On the first task, Studio copies files to `sandboxes\<chat ID>` in the [local data folder](#local-data-folder). Two agents can start from the same project without sharing their edits. The copy stays available after a reply, while switching agents or chats, and when interrupting with a correction.
 
 **Open sandbox** opens the working copy in Explorer. When the agent is idle, click **Merge...** to see additions, updates, deletions and conflicts. Check the files to apply, then click **Merge selected**. Deletions require an explicit check. Studio compares file hashes with the initial copy or the last merge, blocks conflicts, and rechecks the list before writing. A merge applies whole files. Compare conflicts manually before discarding the copy. Older copies without a baseline require manual copying. There is no automatic synchronization.
 
@@ -145,7 +145,7 @@ When GPU memory is tight, Studio can compress older exchanges. Auto reserves spa
 
 Studio can reuse a larger window already loaded entirely on the GPU. A live session can grow its window but keeps it for shorter follow-ups to avoid repeated Ollama reloads. Changing modes preserves the conversation and sandbox. The model settings in Ollama stay unchanged.
 
-When `nvidia-smi` is available the sidebar shows free and total memory on the first GPU every 30 seconds. The reading turns amber below 1.5 GiB free. If replies slow down, check `ollama ps` for CPU offloading and try a smaller window in a new chat. Studio leaves global Ollama settings unchanged.
+When `nvidia-smi` is available the sidebar shows free and total memory on the first GPU every 30 seconds. The reading turns reddish brown below 1.5 GiB free. If replies slow down, check `ollama ps` for CPU offloading and try a smaller window in a new chat. Studio leaves global Ollama settings unchanged.
 
 With **Recent turns** off, Studio checks for compression before the next message when the last full request reaches 80% of the window. If compression saves no space, Studio waits through two short follow-ups before trying again. A substantial increase in usage or a window change can trigger an earlier retry.
 
@@ -191,7 +191,7 @@ After an eligible reply, Studio asks the selected local Ollama model for a priva
 
 **Project memory** tracks sandbox changes by file, even when the reply only says “Done.” A child merge updates the parent's pending work. A merge into the original project records the merged paths, including deletions, even without an earlier note. Partial merges leave the other files pending. Fenced code examples in replies are labeled as proposals. Studio skips the code block itself.
 
-Saying “Don’t remember this” skips automatic learning for the turn. A later merge is a separate action. Studio filters common credential patterns, fenced code and hidden reasoning. The summarizer receives the visible answer, including answers about web searches or delegated work, without the underlying tool logs. Review learned notes for errors and avoid storing secrets. The local database at `%LOCALAPPDATA%\ClineVoiceStudio\memory\memory.db` is not encrypted.
+Saying “Don’t remember this” skips automatic learning for the turn. A later merge is a separate action. Studio filters common credential patterns, fenced code and hidden reasoning. The summarizer receives the visible answer, including answers about web searches or delegated work, without the underlying tool logs. Review learned notes for errors and avoid storing secrets. The local database at `memory\memory.db` in the [local data folder](#local-data-folder) is not encrypted.
 
 Notes about unmerged edits keep their scope and show **pending merge**. Use **Pending merge only** with any scope to find them. Studio checks file hashes during a merge. Pending notes become ordinary learned notes once all associated revisions have merged. A conflicting revision invalidates the associated note. Removing a sandbox clears its remaining pending notes. Closing the app keeps other notes. Removing an agent deletes its private notes and everything learned from its chats. User-authored global and project notes have independent ownership.
 
@@ -211,7 +211,7 @@ Review the entire URL, including query parameters, before approving. A public si
 
 ## Agent tools
 
-Select an agent's shape and open **Tools and approvals** in the top row. The count shows enabled tools for this agent. Hover over a tool for its source and description.
+Select an agent's shape and click **Tools** in the top row to open **Tools and approvals**. The count shows enabled tools for this agent. Hover over a tool for its source and description.
 
 Search by name or use the category filter. **Enable shown** and **Disable shown** affect the filtered rows. Check **In effect** and click **Save**. Newly enabled tools become available on the next turn. The [optional tool guide](tool-library.md) includes examples, requirements and limits for all eight categories.
 
@@ -221,7 +221,7 @@ New agents start with the optional tools, **Delegate tasks** and **Global comman
 
 ## Skills
 
-Select an agent and click **Skills** beside **Tools and approvals**. Choose **+ Create** to write instructions, or **Import** to select a UTF-8 Markdown file or a folder containing `SKILL.md`. The library starts empty. Try saving this example as `SKILL.md` and importing it.
+Select an agent and click **Skills** beside **Tools**. Choose **+ Create** to write instructions, or **Import** to select a UTF-8 Markdown file or a folder containing `SKILL.md`. The library starts empty. Try saving this example as `SKILL.md` and importing it.
 
 ```markdown
 ---
@@ -243,7 +243,7 @@ Review the text and click **Save**. New skills start **On demand** for the selec
 
 To select an enabled skill yourself, start a message with `/code-review Check the attached changes`. This loads the instructions directly for one turn in any mode. Chat has no tools, so use this shortcut or **Always**. Children inherit their parent's enabled skills. A parent can start an assignment with `/code-review` to ask a child to use the skill. The child still needs the usual tool approval for an on-demand request.
 
-The token counts are rough estimates based on text length. Actual usage varies by model, mode and formatting. Import copies the name, description and instructions into `%LOCALAPPDATA%\ClineVoiceStudio\agents.json`. The original file stays untouched. Studio ignores bundled scripts, supporting files and permission metadata. Skills can influence the model's actions, so review imported instructions before enabling them. Existing tool permissions and sandbox checks still apply.
+The token counts are rough estimates based on text length. Actual usage varies by model, mode and formatting. Import copies the name, description and instructions into `agents.json` in the [local data folder](#local-data-folder). The original file stays untouched. Studio ignores bundled scripts, supporting files and permission metadata. Skills can influence the model's actions, so review imported instructions before enabling them. Existing tool permissions and sandbox checks still apply.
 
 ## Tool approvals
 
@@ -265,7 +265,7 @@ Studio saves bounded request previews in local chat history. Tool previews omit 
 
 ## Reading documents
 
-Place files in the project before starting the task, or use **Open sandbox** and add them to the current copy. The readers run locally in Plan and Act modes. They use the same approval and sandbox path checks as file tools. For an existing installation missing these dependencies, run **Setup.cmd --no-model** from the project root.
+Place files in the project before starting the task, or use **Open sandbox** and add them to the current copy. The readers run locally in Plan and Act modes. They use the same approval and sandbox path checks as file tools. If readers are missing, rerun the Windows installer or use **Setup.cmd --no-model** from the root of a source checkout.
 
 | Tool | Example request |
 | --- | --- |
@@ -324,17 +324,23 @@ Studio keeps microphone capture and speech detection in the desktop app. A separ
 
 If Whisper fails to load, exits unexpectedly or times out, Studio shows a message below the chat. You can keep typing and listening to replies. Press **Talk** or **Space** with an empty composer and repeat your request to retry. Studio starts a new speech process when needed. A failed or cancelled recording is discarded and never sent as an agent request.
 
-If the message mentions `small.en`, merge any work you want to keep, close Studio and run `.\Setup.cmd` from the project folder. The `--no-model` option skips the voice model downloads. Existing installations with a `WHISPER_PYTHON` override should also check that the selected interpreter has the Whisper dependencies installed.
+If the message mentions `small.en`, open **Settings → Downloads and application updates**, select **Whisper small.en** and click **Continue**. Restart Studio and choose **Keep sandboxes** on exit. For a source checkout, close Studio and run `.\Setup.cmd` from the project folder. The `--no-model` option skips the voice model downloads. Existing installations with a `WHISPER_PYTHON` override should also check that the selected interpreter has the Whisper dependencies installed.
+
+## Local data folder
+
+The Windows installer keeps program files under `%LOCALAPPDATA%\Programs\Liminal Studio`. Startup preferences live in `installation.json` inside your profile. The installer and uninstaller manage program files separately. To preserve unmerged edits during a manual update, close the old app and select **Keep sandboxes**.
+
+New installations store chats, memory, settings and sandboxes in `%LOCALAPPDATA%\LiminalStudio`. Upgrades keep using the existing profile in `%LOCALAPPDATA%\ClineVoiceStudio` so saved sandbox paths still work. If both folders exist, Liminal Studio uses `LiminalStudio`. Avoid renaming a profile by hand.
 
 ## Development and troubleshooting
 
 - **Python environment** - A fresh setup uses a single `.venv` at the repository root. Existing installations with a separate WhisperWriter environment can still set `WHISPER_PYTHON` to its `python.exe` and use the root `.venv` for speech. The launchers also recognize the older adjacent WhisperWriter layout. Use a separate checkout if the existing environment is incompatible.
-- **SDK stopped** - Check `%LOCALAPPDATA%\ClineVoiceStudio\worker.log`. Studio keeps the current log and two previous logs of about 1 MiB each. It excludes chat protocol messages. Stack traces and other diagnostic lines may contain filenames or sensitive details, so review them before sharing.
+- **SDK stopped** - Check `worker.log` in the [local data folder](#local-data-folder). Studio keeps the current log and two previous logs of about 1 MiB each. It excludes chat protocol messages. Stack traces and other diagnostic lines may contain filenames or sensitive details, so review them before sharing.
 - **No models listed** - Check `ollama list`, then check the local service with `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. If you set `OLLAMA_HOST`, use that address instead. Choose a locally installed model that supports tools. Start a new session before changing the model for an existing chat.
 - **Microphone** - Run setup without `--no-model` to cache `small.en` under the Windows account that runs Studio. Check that Windows allows microphone access for desktop apps. English speech uses CPU inference.
-- **Playback** - Check `ffplay -version` from the same terminal you use for Studio. Windows speech fallback needs an installed SAPI voice. If the shortcut fails silently, run `& ".\Start Studio.cmd"` in PowerShell to see console errors.
+- **Playback** - The Windows installer includes FFplay. In a source checkout, check `ffplay -version` from the same terminal you use for Studio. Windows speech fallback needs an installed SAPI voice. If a source checkout’s shortcut fails silently, run `& ".\Start Studio.cmd"` in PowerShell to see console errors.
 - **SDK dependencies** - Close Studio before reinstalling. Run `npm.cmd ci --prefix Studio --ignore-scripts` at the repository root to restore dependencies from the lockfile. The SDK is pinned to `0.2.3`.
-- **Shortcut** - The Windows shortcut contains absolute paths and stays outside Git. If you move the project, rename the old shortcut and run the shortcut script again.
+- **Source shortcut** - The Windows shortcut contains absolute paths and stays outside Git. If you move the project, rename the old shortcut and run the shortcut script again.
 
 ### Before submitting changes
 

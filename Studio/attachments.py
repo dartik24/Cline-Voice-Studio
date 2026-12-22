@@ -6,10 +6,11 @@ from PyQt5.QtCore import QBuffer, QIODevice, QProcess, Qt, QTimer
 from PyQt5.QtGui import QImage, QImageReader
 
 from engine import APP
+from documents import TEXT_ATTACHMENTS
 
 
 IMAGES = (".png",".jpg",".jpeg",".webp",".bmp")
-DOCUMENTS = (".pdf",".docx",".pptx",".xlsx",".txt",".md",".csv",".tsv",".json",".log")
+DOCUMENTS = (".pdf",".docx",".pptx",".xlsx")+TEXT_ATTACHMENTS
 FILTER = "Documents and images ("+" ".join("*"+ext for ext in DOCUMENTS+IMAGES)+")"
 MAX_FILES = 4
 
@@ -43,7 +44,7 @@ def prepare_file(parent, filename, changed):
         check_size(reader.size())
         return picture(path.name,reader.read())
     if ext not in DOCUMENTS:
-        raise ValueError("Unsupported file type. Choose a document or image.")
+        raise ValueError("Unsupported file type. Choose a document, source file or image.")
 
     # Use the same isolated interpreter as the document tools. The UI may be
     # running under a separate Whisper installation without those readers.
