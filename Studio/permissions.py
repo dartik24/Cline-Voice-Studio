@@ -54,7 +54,8 @@ def allowed(session, defaults, settings=None):
 
 
 def tool_enabled(tool,settings):
-    return settings.get(tool,"off" if tool in EXTRA or tool in ("run_commands","delegate_tasks") else "inherit") != "off"
+    default = "off" if tool in EXTRA or tool in ("run_commands","delegate_tasks") else "inherit"
+    return not settings.get(tool,default).startswith("off")
 
 
 def auto_approved(tool,settings,overrides,defaults):
@@ -94,6 +95,29 @@ class AgentTools(QDialog):
         header.addWidget(self.count)
         layout.addLayout(header)
         layout.addWidget(QLabel("Global and agent settings persist. Chat overrides reset when you replace the chat or close Studio."))
+        self.sections = {}
+        sections = QGridLayout()
+        sections.setHorizontalSpacing(22)
+        sections.setVerticalSpacing(4)
+        for name,tools in GROUPS.items():
+            if tools.isdisjoint(catalog):
+                continue
+            line = QHBoxLayout()
+            line.setSpacing(4)
+            label = QLabel()
+            line.addWidget(label,1)
+            enable = QPushButton("All",objectName="section")
+            disable = QPushButton("None",objectName="section")
+            for button,state in ((enable,True),(disable,False)):
+                action = ("Enable" if state else "Disable")+" all tools in "+name
+                button.setAccessibleName(action)
+                button.setToolTip(action+", including tools hidden by filters.")
+                button.setAutoDefault(False)
+                button.clicked.connect(lambda _,on=state,keys=tools: self.toggle_all(on,keys))
+                line.addWidget(button)
+            sections.addLayout(line,*divmod(len(self.sections),3))
+            self.sections[name] = label,enable,disable
+        layout.addLayout(sections)
         filters = QHBoxLayout()
         self.search = QLineEdit(placeholderText="Search tools")
         self.search.setClearButtonEnabled(True)
@@ -129,7 +153,7 @@ class AgentTools(QDialog):
             for combo,scope,inherit in ((agent,"Agent","Use global"),(chat,"Chat","Use agent")):
                 combo.setAccessibleName(scope+" approval for "+name)
                 combo.addItems([inherit,"Ask first","Auto-approve"])
-            agent.setCurrentIndex({"ask":1,"auto":2}.get(settings.get(tool),0))
+            agent.setCurrentIndex({"ask":1,"auto":2}.get(settings.get(tool,"").removeprefix("off:"),0))
             chat.setCurrentIndex((None,False,True).index(session.auto_approve.get(tool)))
             effective = QLabel()
             effective.setMinimumWidth(94)
@@ -195,6 +219,12 @@ class AgentTools(QDialog):
             row.effective.setStyleSheet("color:"+color)
         enabled = sum(row.enabled.isChecked() for row in self.rows.values())
         self.count.setText(f"{enabled} of {len(self.rows)} enabled   /   {auto} auto-approved")
+        for name,(label,enable,disable) in self.sections.items():
+            tools = GROUPS[name] & self.rows.keys()
+            count = sum(self.rows[key].enabled.isChecked() for key in tools)
+            label.setText(f"{name}  {count}/{len(tools)}")
+            enable.setEnabled(count<len(tools))
+            disable.setEnabled(count>0)
 
     def accept(self):
         settings,overrides,defaults = self.choices()
@@ -223,10 +253,11 @@ class AgentTools(QDialog):
                 return
         super().accept()
 
-    def toggle_all(self, enabled):
-        for row in self.rows.values():
-            if row.enabled.isHidden():
-                continue
+    def toggle_all(self, enabled, section=None):
+        keys = (self.rows.keys() & section if section is not None else
+                (key for key,row in self.rows.items() if not row.enabled.isHidden()))
+        for key in keys:
+            row = self.rows[key]
             row.enabled.blockSignals(True)
             row.enabled.setChecked(enabled)
             row.enabled.blockSignals(False)
@@ -249,14 +280,14 @@ class AgentTools(QDialog):
                 defaults.add(tool)
             settings.pop(tool,None)
             overrides.pop(tool,None)
-            if not row.enabled.isChecked():
-                if tool not in EXTRA:
-                    settings[tool] = "off"
-                continue
-            if row.agent.currentIndex():
-                settings[tool] = "auto" if row.agent.currentIndex()==2 else "ask"
-            elif tool in EXTRA or tool in ("run_commands","delegate_tasks"):
-                settings[tool] = "inherit"
             if row.chat.currentIndex():
                 overrides[tool] = row.chat.currentIndex()==2
+            mode = ("inherit","ask","auto")[row.agent.currentIndex()]
+            if not row.enabled.isChecked():
+                if mode != "inherit":
+                    settings[tool] = "off:"+mode
+                elif tool not in EXTRA:
+                    settings[tool] = "off"
+            elif mode != "inherit" or tool in EXTRA or tool in ("run_commands","delegate_tasks"):
+                settings[tool] = mode
         return settings,overrides,defaults

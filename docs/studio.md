@@ -5,7 +5,7 @@
 ## Using Studio
 
 1. Studio checks `http://127.0.0.1:11434/api/tags` by default. Set `OLLAMA_HOST` before launch to choose a different server for model discovery, chat and context management. Studio can start Ollama automatically on a local HTTP loopback address. Start remote servers and HTTPS proxies separately. A remote endpoint receives model inputs and disables automatic exchange summaries. Studio waits for the model list before enabling Send. Ollama stays available after Studio closes. Saved chats retain their model.
-2. On a fresh install, Agent 01 starts in `projects\Starter` under the [local data folder](#local-data-folder). Source checkouts use the repository’s `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change the folder or model after a conversation starts.
+2. On a fresh install, Agent 01 starts in `projects\Starter` under the [local data folder](#local-data-folder). Source checkouts use the repository’s `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change folders. You can [switch models](#switching-models) in the same session.
 3. All modes can speak while the model is writing. **Chat** disables all agent tools. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
 4. Press **Space** with an empty composer, or click the center shape and pause after speaking. A second press cancels recording. Speech sends automatically when the input is empty. With an existing draft, the transcript is appended for review. **Enter** sends and **Shift+Enter** adds a line.
 5. Hover over a small numbered shape to see its agent and status. Click it to bring that agent to the center. All shapes use the same animated 3D geometry. Two trails circle a thinking agent. A single moving dot indicates tool use, and an exclamation mark flags a pending approval. **+ Agent** takes the lowest unused number starting at 01. Reusing a number creates a fresh agent with default audio settings. Agents keep their own drafts, chat and approval requests. Switching is locked during recording and transcription to avoid sending to the wrong agent.
@@ -53,7 +53,7 @@ Click **Attach** beside the message box, drag files from Explorer onto the messa
 Attach up to four files per message, each up to 32 MiB.
 
 * **Documents** work with text models. Studio extracts up to 12,000 characters per file locally. It reads embedded text from the first 50 PDF pages, 100 nonempty DOCX paragraphs, 15 PPTX slides or 100 rows and 32 columns of the first XLSX sheet. It also reads UTF-8 TXT, Markdown, CSV, TSV, JSON and LOG files. Studio reads HTML, CSS, JavaScript (`.js`, `.mjs`, `.jsx`), TypeScript (`.ts`, `.tsx`) and Python (`.py`) attachments as UTF-8 text without running them. **Excerpt** warns that part of a document may be omitted. For a scan, attach page images or a searchable PDF.
-* **Images** can be PNG, JPEG, WebP or BMP, up to 32 megapixels. Studio scales the longest side to at most 1,600 pixels. Send stays disabled until Ollama reports vision support for the selected model. Change the model before the first turn, or start a new chat with a vision model if the current chat is locked to a text model.
+* **Images** can be PNG, JPEG, WebP or BMP, up to 32 megapixels. Studio scales the longest side to at most 1,600 pixels. Send stays disabled until Ollama reports vision support for the selected model. If the current model only accepts text, switch to a vision model while the image is still in your draft.
 
 Attachments go to the selected model as part of your message. Selecting a file grants access to its contents for this conversation, without adding it to the sandbox or granting access to its folder. Studio displays filenames in the transcript. Cline can retain attachment contents in its session history. Answers and memory summaries may mention what the model learned from a file.
 
@@ -75,7 +75,7 @@ Shared attachments use part of each child's context window on every request. **C
 
 1. Choose the agent that should coordinate the work. In **Act**, open **Tools and approvals**, enable **Delegate tasks** and save. This is off by default. Leave approval on **Ask first** to review assignments before Studio creates children.
 2. Try “Delegate two tasks. Have one child inspect the folder structure and the other review the tests. Summarize their findings.” The model decides whether to call the tool. It can submit one batch per turn, with up to three open children per parent chat. In later prompts, ask it to continue with the same children or name one by number. For example, “Have Agent 04 continue its test review and suggest two more cases.” The approval preview shows which child will handle each assignment.
-3. A new child gets the parent's model, its own conversation and a copy of the parent's current sandbox when it starts. A returning child keeps its existing conversation and working copy, including unmerged edits. Later changes in the parent sandbox do not automatically appear in that copy. Children run one at a time within a group. They receive their assignment, relevant project and global memory, and their own notes. They do not inherit the entire parent transcript or private notes. Children cannot delegate or run global commands. Other tool restrictions and auto-approvals follow the parent. Change these on the parent.
+3. A new child gets the parent's model, its own conversation and a copy of the parent's current sandbox when it starts. A returning child keeps its own model, conversation and working copy, including unmerged edits. Later changes in the parent sandbox do not automatically appear in that copy. Children run one at a time within a group. They receive their assignment, relevant project and global memory, and their own notes. They do not inherit the entire parent transcript or private notes. Children cannot delegate or run global commands. Other tool restrictions and auto-approvals follow the parent. Change these on the parent.
 4. Look for the pixel crown to find the parent. When centered, it also carries a **PARENT** label. Lines connect it to its children. Select a numbered shape to inspect its assignment or interrupt running work. An exclamation mark flags a child waiting for approval. Child replies start muted. The parent announces approval requests and receives a report of up to 4,000 characters per child. Expand the status rows in the parent chat or open each child for its full reply.
 5. After the group finishes, select a child and click **To parent...** to review its changes. Accepted files go into the parent sandbox. Conflicting files stay blocked. Repeat for the other children. Ask the parent to inspect or test the combined files. Only the parent's **Merge...** applies the changes to your original project.
 
@@ -131,21 +131,31 @@ Studio rejects unrecognized tool arguments and rechecks file targets when each o
 
 **Global commands** lets the agent start a Windows shell with your account permissions. A command can affect files outside the working copy before you merge. Studio asks for confirmation when you enable the shell or turn on automatic shell approval globally, for one agent or for one chat. Switching back to an inherited setting that allows automatic approval also requires confirmation. Choosing **No** leaves the dialog open without saving. Saving can immediately run pending commands in this chat. Disabling the tool rejects pending shell requests. Already started commands can finish.
 
+## Switching models
+
+Select the agent and wait for its current work to finish. Choose an installed model in the **Ollama** dropdown, or type its full name and press **Enter**. Studio saves the choice for that chat and uses it on the next request. The agent keeps its number, transcript, memory, permissions, draft and sandbox, including unmerged work. You can also select an idle child and change its model independently.
+
+Studio checks the new model's context limit and vision support. A smaller window can cause an earlier compression. When switching from vision to text, Studio leaves earlier images out of requests to the text model. Switching back to vision makes those images available again if they are still in the active context.
+
 ## Context usage
 
 The bar shows the latest input and output token count for the selected chat and context setting. The count updates after model requests. Amber and red indicate higher usage.
 
 For faster follow-ups in a long chat, check **Recent turns** beside the meter. Studio sends the current request and up to three previous exchanges, including their tool calls and results. It keeps the transcript and working history. Uncheck it before relying on an older instruction, decision or attachment. Memory, files shared with children, tool permissions and the model's configured window are unchanged. This setting starts off and is saved per chat across **Chat**, **Plan** and **Act**.
 
-Before the first message, choose **Auto** or a fixed limit from **8K** to **128K**. Studio saves the choice per model. A fixed size takes precedence over the model's own `num_ctx`. Auto respects an explicit `num_ctx`. The reported model maximum and the 16K child limit still apply.
+Choose **Auto** or a fixed size from **8K** to **128K** in **Context** before the first message or between turns. The next message or manual compression uses the new setting. The meter waits for the actual limit. Reducing the window can trigger compression of earlier exchanges. Your full transcript, draft, memory and sandbox stay in place.
+
+Studio saves the selection with the conversation and uses it as the default for new chats with that model. Other active conversations keep their own settings. Changing models picks up the selected model's default. You can also adjust an idle child independently using **Auto**, **8K** or **16K**. A child's selection leaves the model default unchanged.
+
+A fixed size takes precedence over the model's own `num_ctx`. Auto respects an explicit `num_ctx`. The reported model maximum and the 16K child limit still apply.
 
 Without a fixed size, **Auto** targets 8K for short Chat requests. Plan and Act start at 16K or 32K to leave space for tool descriptions and results, subject to the model and child limits. Longer prompts, attachments and growing conversations can raise the target up to 64K. Studio estimates capacity when opening the session from available NVIDIA memory, model size and the model's attention dimensions when reported. These estimates cannot guarantee that a model fits.
 
 When GPU memory is tight, Studio can compress older exchanges. Auto reserves space for the current request and its attachments, up to the model and automatic limits. A large upload can therefore cause more CPU use.
 
-Studio can reuse a larger window already loaded entirely on the GPU. A live session can grow its window but keeps it for shorter follow-ups to avoid repeated Ollama reloads. Changing modes preserves the conversation and sandbox. The model settings in Ollama stay unchanged.
+Studio can reuse a larger window already loaded entirely on the GPU. **Auto** can grow the window and keeps it for shorter follow-ups to avoid repeated Ollama reloads. You can choose a smaller fixed size at any time between turns. Changing modes preserves the conversation and sandbox.
 
-When `nvidia-smi` is available the sidebar shows free and total memory on the first GPU every 30 seconds. The reading turns reddish brown below 1.5 GiB free. If replies slow down, check `ollama ps` for CPU offloading and try a smaller window in a new chat. Studio leaves global Ollama settings unchanged.
+When `nvidia-smi` is available the sidebar shows free and total memory on the first GPU every 30 seconds. The reading turns reddish brown below 1.5 GiB free. If replies slow down, check `ollama ps` for CPU offloading and try a smaller window in the same chat. Studio leaves global Ollama settings unchanged.
 
 With **Recent turns** off, Studio checks for compression before the next message when the last full request reaches 80% of the window. If compression saves no space, Studio waits through two short follow-ups before trying again. A substantial increase in usage or a window change can trigger an earlier retry.
 
@@ -213,9 +223,13 @@ Review the entire URL, including query parameters, before approving. A public si
 
 Select an agent's shape and click **Tools** in the top row to open **Tools and approvals**. The count shows enabled tools for this agent. Hover over a tool for its source and description.
 
-Search by name or use the category filter. **Enable shown** and **Disable shown** affect the filtered rows. Check **In effect** and click **Save**. Newly enabled tools become available on the next turn. The [optional tool guide](tool-library.md) includes examples, requirements and limits for all eight categories.
+Each section shows how many of its tools are enabled. For example, **Research 5/14** means five of fourteen tools are on. Use **All** or **None** beside a section to change every tool in it, including tools hidden by a search or category filter. To change only the visible rows, use **Enable shown** or **Disable shown** at the bottom.
 
-![Tools and approvals filtered to visual inspection, showing window capture and screenshot comparison](tools.png)
+You can still adjust individual tools. Turning a section off preserves each tool's approval settings, so existing auto-approvals can apply again when you turn it on. Chat overrides expire when you replace the chat or close Studio. **All** beside **Commands** includes **Global commands**, which requires confirmation when you enable it.
+
+Check **In effect** and click **Save**. Pending approvals update immediately. Newly enabled tools become available on the next turn. The [optional tool guide](tool-library.md) includes examples, requirements and limits.
+
+![Tools and approvals with nine section controls and the Visual inspection tools shown](tools.png)
 
 New agents start with the optional tools, **Delegate tasks** and **Global commands** disabled. Children inherit tool restrictions from the parent and cannot delegate or run global commands. To change a child's permissions, open the parent's panel.
 
@@ -305,16 +319,25 @@ The Studio SDK host uses local mode with no telemetry service configured. Approv
 
 ### Performance
 
-Expand **Performance** below the avatar to see the selected chat's latest turn. Timings stay in memory and reset when Studio closes. The panel shows a dash when a measurement is unavailable, for example when the agent is muted or uses Windows speech. **Queue wait** appears only when this turn waited for other model requests, and totals those waits.
+Expand **Performance** below the avatar to see the selected chat's latest turn. The name beside the speed identifies the model that produced that turn. Measurements reset when you send another message in that chat or close Studio. A dash means the measurement is unavailable.
+
+![Expanded Performance panel with simulated generation and voice timings](performance.png)
+
+Generation statistics update as each model call finishes. A turn that uses tools may send the same history several times. **Input** counts those tokens each time, so it can exceed the [context meter](#context-usage), which shows the latest request.
 
 | Reading | What Studio measures |
 | --- | --- |
-| End detection | Last detected voice frame to transcription start. |
-| Transcription | Whisper processing and handoff to Studio for an automatically sent voice message. |
+| tok/s | Output tokens divided by total generation time in seconds, using [Ollama's timing fields](https://docs.ollama.com/api/chat). A leading `~` means Studio used full model request time because generation timing was unavailable. |
+| Input / Output | Total input and output tokens reported for the turn. Output can include reasoning and tool calls. |
+| Calls / Model time | Number of requests with token counts and their combined elapsed time, including processing and transport. |
+| Load / Prompt / Generate | Time Ollama spent loading the model, processing input and generating tokens across those requests. |
+| Queue wait | Total time waiting for a model slot. |
+| End detect | Last detected voice frame to transcription start. |
+| Transcribe | Whisper processing and handoff to Studio for an automatically sent voice message. |
 | First text | First model slot acquisition to the first public text fragment. Reasoning and tool data stay out of speech. |
-| First synthesis | Time Piper took to render the first segment. |
+| Synthesis | Time Piper took to render the first segment. |
 | First audio | Last detected voice frame or typed submission to the first non-silent reply frame reported by ffplay. This includes waiting behind other speakers. Audio hardware can add delay. |
-| Turn complete | Dispatch to the final result, including tools and approval waits. Playback can continue afterward. |
+| Turn total | Dispatch to the final result, including tools and approval waits. Playback can continue afterward. |
 
 Some intervals overlap. Compare similar prompts in the same mode and separate first requests from follow-ups with a warm model.
 
@@ -336,7 +359,7 @@ New installations store chats, memory, settings and sandboxes in `%LOCALAPPDATA%
 
 - **Python environment** - A fresh setup uses a single `.venv` at the repository root. Existing installations with a separate WhisperWriter environment can still set `WHISPER_PYTHON` to its `python.exe` and use the root `.venv` for speech. The launchers also recognize the older adjacent WhisperWriter layout. Use a separate checkout if the existing environment is incompatible.
 - **SDK stopped** - Check `worker.log` in the [local data folder](#local-data-folder). Studio keeps the current log and two previous logs of about 1 MiB each. It excludes chat protocol messages. Stack traces and other diagnostic lines may contain filenames or sensitive details, so review them before sharing.
-- **No models listed** - Check `ollama list`, then check the local service with `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. If you set `OLLAMA_HOST`, use that address instead. Choose a locally installed model that supports tools. Start a new session before changing the model for an existing chat.
+- **No models listed** - Check `ollama list`, then check the local service with `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. If you set `OLLAMA_HOST`, use that address instead. Choose a locally installed model that supports tools. You can [switch models](#switching-models) between turns.
 - **Microphone** - Run setup without `--no-model` to cache `small.en` under the Windows account that runs Studio. Check that Windows allows microphone access for desktop apps. English speech uses CPU inference.
 - **Playback** - The Windows installer includes FFplay. In a source checkout, check `ffplay -version` from the same terminal you use for Studio. Windows speech fallback needs an installed SAPI voice. If a source checkout’s shortcut fails silently, run `& ".\Start Studio.cmd"` in PowerShell to see console errors.
 - **SDK dependencies** - Close Studio before reinstalling. Run `npm.cmd ci --prefix Studio --ignore-scripts` at the repository root to restore dependencies from the lockfile. The SDK is pinned to `0.2.3`.

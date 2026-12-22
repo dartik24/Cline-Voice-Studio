@@ -2,6 +2,32 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {InferenceQueue,priority} from "./inference.mjs";
 import {windowFor} from "./context.mjs";
+import {Generation,measureOllama} from "./generation.mjs";
+
+test("stream timing handles split records and stays isolated across agents",async t=>{
+  const base = "http://localhost:11434";
+  const original = globalThis.fetch;
+  t.after(()=>{ globalThis.fetch = original; });
+  globalThis.fetch = async (_,options)=>new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of options.body) controller.enqueue(new TextEncoder().encode(chunk));
+      controller.close();
+    }
+  }));
+  measureOllama(base);
+  async function turn(ns) {
+    const agent = new Generation();
+    return agent.run(async()=>{
+      agent.begin();
+      const body = ['{"done":false}\n{"done":true,"eval_', 'duration":'+ns+'}', '\n'];
+      const result = await fetch(base+"/api/chat",{body});
+      assert.equal(await result.text(),body.join(""));
+      return agent.usage({inputTokens:10,outputTokens:2});
+    });
+  }
+  const results = await Promise.all([turn(250000000),turn(500000000),turn(null)]);
+  assert.deepEqual(results.map(r=>r.decodeMs),[250,500,undefined]);
+});
 
 test("a large attachment can outgrow a small GPU target without overriding hard limits",()=>{
   const pressure = {capacity:8192,warm:0,ceiling:65536};

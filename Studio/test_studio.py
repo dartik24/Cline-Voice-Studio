@@ -465,8 +465,19 @@ class Desktop(unittest.TestCase):
             writer = team[1]
             path = w.sandbox_path(writer)/"continuity.txt"
             self.assertEqual(path.read_text(),"private change")
+            w.select(w.sessions.index(writer))
+            self.assertTrue(w.model.isEnabled())
+            field = w.model.lineEdit()
+            field.selectAll()
+            QTest.keyClicks(field,"small-test")
+            self.assertEqual(writer.model,parent.model)
+            QTest.keyClick(field,Qt.Key_Return)
+            self.assertEqual(writer.model,"small-test")
+            w.select(w.sessions.index(parent))
+            self.assertNotEqual(parent.model,writer.model)
             w.run(parent,"reuse trio")
             self.wait(lambda:not parent.busy)
+            self.assertEqual(writer.model,"small-test")
             self.assertEqual([c.turn for c in team],[2,2,2],parent.messages[-1])
             self.assertEqual(w.children_of(parent),team)
             self.assertTrue(all(c.messages[-1]==["Cline","Context found"] for c in team))
@@ -668,6 +679,98 @@ class Desktop(unittest.TestCase):
         reports = w.runtime.messages[-1]["reports"]
         self.assertEqual({row["status"] for row in reports},{"Completed","Failed","Cancelled"})
         self.assertFalse(parent.batch)
+
+    def test_switch_model_idle_agent_keeps_chat_draft_and_sandbox(self):
+        w = self.win
+        w.models_loaded(["original","second"],"")
+        a = w.active
+        w.run(a,"hello")
+        self.assertFalse(w.model.isEnabled())
+        self.reply(a,"ready",sandbox="existing",vision=True,limit=32768)
+        self.reply(a,"usage",limit=32768,used=4096)
+        self.reply(a,"final",text="Earlier response.")
+        self.assertTrue(w.model.isEnabled())
+        self.assertFalse(w.workspace.isEnabled())
+        w.entry.setPlainText("Unsent question")
+        w.model.setCurrentIndex(w.model.findText("second"))
+        self.assertIs(a,w.active)
+        self.assertIsNone(a.limit)
+        self.assertIsNone(a.vision)
+        self.assertEqual(w.entry.toPlainText(),"Unsent question")
+        self.assertEqual(a.messages[-1],["Cline","Earlier response."])
+        saved = studio.Session.load(w.history_dir/(a.id+".json"))
+        self.assertEqual(saved.model,"second")
+        w.submit()
+        sent = w.runtime.messages[-1]
+        self.assertEqual((sent["id"],sent["model"]),(a.id,"second"))
+        self.assertTrue(sent["resume"] and sent["sandboxed"])
+
+    def test_performance_displays_generation_per_turn_and_agent(self):
+        w = self.win
+        a = w.active
+        w.run(a,"hello")
+        self.reply(a,"usage",used=302,limit=8192,stats=dict(calls=2,input=550,output=100,
+                   decodeMs=2500,promptMs=120,loadMs=30,modelMs=2900))
+        self.reply(a,"final",text="Done.")
+        w.performance.toggle.click()
+        self.assertIn("40.0 tok/s",w.performance.details.text())
+        self.assertIn("550",w.performance.details.text())
+        self.assertEqual(a.used,302)
+        self.choose(1)
+        self.assertNotIn("40.0 tok/s",w.performance.details.text())
+        self.choose(0)
+        w.run(a,"again")
+        self.assertNotIn("40.0 tok/s",w.performance.details.text())
+        self.reply(a,"usage",used=80,limit=8192,stats=dict(calls=1,input=50,output=30,modelMs=2000))
+        self.assertIn("~15.0 tok/s",w.performance.details.text())
+
+    def test_live_context_is_independent_for_existing_chats_on_the_same_model(self):
+        w = self.win
+        a,b = w.sessions
+        w.context_choice.setCurrentText("32K")
+        for chat in (a,b):
+            w.run(chat,"hello")
+            self.reply(chat,"ready",sandbox="existing",limit=32768)
+            self.reply(chat,"usage",limit=32768,used=14000)
+            self.reply(chat,"final",text="Earlier reply")
+        w.entry.setPlainText("Unsent question")
+        self.assertTrue(w.context_choice.isEnabled())
+        w.context_choice.setCurrentText("16K")
+        self.assertEqual(w.entry.toPlainText(),"Unsent question")
+        self.assertEqual(a.used,14000)
+        self.assertIsNone(a.limit)
+        saved = studio.Session.load(w.history_dir/(a.id+".json"))
+        self.assertEqual(w.model_budget(saved)["context"],16384)
+        self.choose(1)
+        self.assertEqual(w.context_choice.currentText(),"32K")
+        self.assertEqual(w.model_budget(b)["context"],32768)
+        self.choose(0)
+        w.submit()
+        msg = w.runtime.messages[-1]
+        self.assertEqual((msg["id"],msg["context"],msg["used"]),(a.id,16384,14000))
+        self.assertTrue(msg["resume"] and msg["sandboxed"])
+        self.assertFalse(w.context_choice.isEnabled())
+        self.reply(a,"ready",sandbox="existing",limit=16384)
+        self.reply(a,"final",text="Done")
+        w.context_choice.setCurrentText("Auto")
+        w.compress()
+        self.assertFalse(w.runtime.messages[-1]["context"])
+
+    def test_child_context_can_change_without_changing_parent_default(self):
+        w = self.win
+        a,b = w.sessions
+        w.context_choice.setCurrentText("64K")
+        b.parent_id,b.parent_agent,b.ready,b.sandboxed = a.id,a.agent,True,True
+        b.outcome = "Completed"
+        self.choose(1)
+        self.assertFalse(w.context_choice.isHidden())
+        self.assertTrue(w.context_choice.isEnabled())
+        self.assertEqual(w.context_choice.currentText(),"16K")
+        self.assertEqual(w.context_choice.findText("32K"),-1)
+        w.context_choice.setCurrentText("8K")
+        self.assertEqual(w.model_budget(b)["context"],8192)
+        self.choose(0)
+        self.assertEqual(w.context_choice.currentText(),"64K")
 
     def test_model_settings_persist_per_model(self):
         w = self.win
@@ -1660,6 +1763,62 @@ class Desktop(unittest.TestCase):
             w.answer(True)
         self.assertFalse(w.runtime.messages[-1]["approve"])
         self.assertNotIn("payload",w.runtime.messages[-1])
+
+    def test_section_controls_include_hidden_tools_but_leave_other_sections_alone(self):
+        w = self.win
+        catalog = {t:dict(description=t) for t in ("editor","read_pdf","search_papers","run_commands")}
+        dialog = studio.AgentTools(w,w.active,catalog,{},set())
+        dialog.category.setCurrentText("Research")
+        dialog.search.setText("pdf")
+        self.assertIn("Research",getattr(dialog,"sections",{}))
+        label,enable,disable = dialog.sections["Research"]
+        self.assertIn("1/2",label.text())
+        enable.click()
+        self.assertTrue(dialog.rows["search_papers"].enabled.isChecked())
+        self.assertFalse(dialog.rows["run_commands"].enabled.isChecked())
+        self.assertIn("2/2",label.text())
+        dialog.rows["read_pdf"].enabled.click()
+        self.assertIn("1/2",label.text())
+        disable.click()
+        self.assertIn("0/2",label.text())
+        self.assertTrue(dialog.rows["editor"].enabled.isChecked())
+        self.assertFalse(dialog.rows["search_papers"].enabled.isChecked())
+        self.assertEqual(dialog.search.text(),"pdf")
+        self.assertTrue(dialog.rows["search_papers"].enabled.isHidden())
+        dialog.reject()
+        self.assertTrue(studio.tool_enabled("read_pdf",w.tool_settings(w.active)))
+
+    def test_disabled_tools_keep_approval_choices_without_granting_access(self):
+        w = self.win
+        a,b = w.sessions
+        catalog = {t:dict(description=t) for t in ("read_pdf","search_papers")}
+        a.auto_approve = {"read_pdf":False}
+        dialog = studio.AgentTools(w,a,catalog,{"read_pdf":"auto","search_papers":"ask"},{"search_papers"})
+        dialog.toggle_all(False)
+        w.set_tools(a,*dialog.choices())
+        self.assertIn("read_pdf",w.disabled_tools(a))
+        self.assertNotIn("read_pdf",w.disabled_tools(b))
+        self.assertNotIn("search_papers",w.tool_options(a)["extras"])
+        self.assertFalse(studio.allowed(a,w.defaults,w.tool_settings(a)))
+        saved = studio.Roster(w.roster.path,[]).tools[a.agent]
+        restored = studio.AgentTools(w,a,catalog,saved,w.defaults)
+        restored.toggle_all(True)
+        settings,overrides,defaults = restored.choices()
+        self.assertEqual(settings,{"read_pdf":"auto","search_papers":"ask"})
+        self.assertEqual(overrides,{"read_pdf":False})
+        self.assertEqual(defaults,{"search_papers"})
+
+    def test_commands_section_still_requires_global_confirmation(self):
+        w = self.win
+        catalog = {t:dict(description=t) for t in ("sandbox_command","run_commands")}
+        dialog = studio.AgentTools(w,w.active,catalog,{},{"run_commands"})
+        self.assertIn("Commands",getattr(dialog,"sections",{}))
+        dialog.sections["Commands"][1].click()
+        with patch.object(studio.QMessageBox,"question",return_value=studio.QMessageBox.No) as ask:
+            dialog.accept()
+            self.assertFalse(dialog.result())
+            self.assertIn("Auto-approve",ask.call_args.args[1])
+        self.assertFalse(w.tool_options(w.active)["allowShell"])
 
     def test_tool_search_and_categories_preserve_hidden_settings(self):
         w = self.win

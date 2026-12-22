@@ -1,5 +1,9 @@
 # Liminal Studio
 
+[![Download for Windows x64](docs/download-windows.svg)](https://github.com/dartik24/Liminal-Studio/releases/download/v0.0.1/LiminalStudio-Setup.exe)
+
+[Windows installer (.exe)](https://github.com/dartik24/Liminal-Studio/releases/download/v0.0.1/LiminalStudio-Setup.exe) · [v0.0.1 release notes](https://github.com/dartik24/Liminal-Studio/releases/tag/v0.0.1) · Windows 10 22H2 or Windows 11, 64-bit
+
 Liminal Studio is a native Windows app for working with Cline agents by voice or keyboard. Ask a question, share a window for a UI review, or delegate a coding task. Each chat works in a private copy of your folder so you can review changes before merging them.
 
 Whisper transcribes your speech, Ollama runs the selected model, the Cline SDK handles tools, and Piper reads replies aloud. Text and speech can start together as the model responds. You can listen to one agent while typing to another.
@@ -23,12 +27,12 @@ Start with **64-bit Windows 11 or Windows 10 22H2** and an internet connection f
 
 | Choose this path | What you need |
 | --- | --- |
-| [Windows installer](#windows-installer) | `LiminalStudio-Setup.exe` from [GitHub Releases](https://github.com/dartik24/Cline-Voice-Studio/releases) or a [local build](installer/README.md). Python, Node.js and FFplay are included. |
+| [Windows installer](#windows-installer) | [Download LiminalStudio-Setup.exe](https://github.com/dartik24/Liminal-Studio/releases/download/v0.0.1/LiminalStudio-Setup.exe) or [build it locally](installer/README.md). Python, Node.js and FFplay are included. |
 | [Install from source](#installing-from-source) | A source ZIP or Git checkout and the prerequisites below. Use this path if a release has no installer attached. |
 
 ### Windows installer
 
-1. Find **LiminalStudio-Setup.exe** under **Assets** on the release page or in `dist` after a local build. Close any running copy of Studio, choose **Keep sandboxes** if prompted, then run the installer.
+1. Click **Download for Windows** above. Close any running copy of Studio, choose **Keep sandboxes** if prompted, then open **LiminalStudio-Setup.exe**. This prerelease is unsigned, so Windows may show an unknown-publisher warning. You can compare the file's SHA-256 with the [release notes](https://github.com/dartik24/Liminal-Studio/releases/tag/v0.0.1).
 2. Install for your Windows account. The wizard creates a Start menu entry and offers a desktop shortcut. If you already have a source shortcut with the same name, rename it first to keep both.
 3. Open **Liminal Studio**. Choose Whisper for voice input and Piper for speech. Setup detects local Ollama installations and can install Ollama with Windows Package Manager. If WinGet is unavailable, use [Ollama for Windows](https://ollama.com/download/windows) and retry.
 4. Choose **Use existing models or download later**, or select a Qwen 3 model to download. A model is required to start a chat. Click **Continue**. To defer downloads, click **Skip downloads** and return to **Settings → Downloads and application updates** later.
@@ -99,7 +103,7 @@ These commands create a folder under your Windows user profile and open it in Po
 
 ```powershell
 Set-Location $HOME
-git clone https://github.com/dartik24/Cline-Voice-Studio.git Liminal-Studio
+git clone https://github.com/dartik24/Liminal-Studio.git Liminal-Studio
 Set-Location .\Liminal-Studio
 ```
 
@@ -208,14 +212,15 @@ To retire a child, ask the parent to delete it by number. **Delete permanently**
 | Follow a reply live | All three modes show incoming text with a pulsing cursor, even with speech off. The final reply replaces the preview and is saved once. |
 | Hear replies while they appear | Enable **Read replies** for the agent. Chat, Plan and Act start speaking short phrases while the model continues writing. A provider that returns a single block can only be read after it arrives. |
 | Speed up long chats | Check **Recent turns** beside the context meter in any mode. Studio sends the current request and up to three previous exchanges. Uncheck it when you need older instructions or attachments. |
-| Check response time | Expand **Performance** below the avatar for the selected conversation's [latest timings](docs/studio.md#performance). |
+| Switch models | Choose another [Ollama model](docs/studio.md#switching-models) between turns. The agent keeps its chat, memory and sandbox. |
+| Check response time | Expand **Performance** below the avatar for [tokens per second, token counts, model calls and voice timings](docs/studio.md#performance). |
 | Send a typed message | **Enter** sends. **Shift+Enter** adds a line. |
 | Attach documents, code or images | Click **Attach**, drag files from Explorer onto the message box or paste a screenshot. Documents and code are sent as text. Images require a vision model. [See formats and limits](docs/studio.md#chat-attachments). |
 | Switch agents | Click an orbiting shape. Hover to see its status. |
 | Create another agent | Click **+ Agent**, select its shape and choose a working folder. |
 | Delegate work | In **Act**, enable **Delegate tasks** on the parent. [Assign, reuse or remove children](docs/studio.md#delegating-work). |
-| Choose a context window | Before starting a chat, select **Auto** to adapt to the task, input size and GPU budget, or choose a fixed **8K** through **128K**. Studio remembers your choice for each model. |
-| Choose tools and approvals | Select an agent and open **Tools and approvals** to change global, agent and chat settings. [See the panel](docs/studio.md#agent-tools). |
+| Change the context window | Between turns, use [Context](docs/studio.md#context-usage) to choose **Auto** or **8K** through **128K**. The next request uses the new setting in the same chat. Children are limited to **16K**. |
+| Choose tools and approvals | Open **Tools** for an agent. Click **All** or **None** beside a section, adjust individual approvals and click **Save**. [See the panel](docs/studio.md#agent-tools). |
 | Tune Ollama startup | Open **Settings** next to **Memory** to choose KV cache precision, Flash Attention, memory and loading options for all agents. [See when settings apply](docs/studio.md#ollama-startup). |
 | Inspect a game or application | In **Tools and approvals**, choose **Visual inspection**, enable **Capture window** and **Compare screenshots**, then save. You choose the window and review each capture before sharing. [Browse all 66 optional tools](docs/tool-library.md). |
 | Load skills | Click **Skills** next to **Tools**. Create instructions or import a local `SKILL.md`, then choose **On demand** or **Always**. [See an example](docs/studio.md#skills). |

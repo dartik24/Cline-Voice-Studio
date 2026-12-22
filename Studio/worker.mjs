@@ -8,6 +8,7 @@ import {basename,resolve} from "node:path";
 import {workspace, withinWorkspace, review, merge, pendingRevisions, sandboxCommand} from "./sandbox.mjs";
 import {automaticCompact, canCompactHistory, compact, modelConfig, providerConfig, summarizeExchange, windowFor} from "./context.mjs";
 import {InferenceQueue, priority} from "./inference.mjs";
+import {Generation, measureOllama} from "./generation.mjs";
 import {createDefaultExecutors, createSessionHost, getClineDefaultSystemPrompt, getCoreBuiltinToolCatalog} from "@cline/sdk";
 import {fetchPublicPage} from "./public_web.mjs";
 import {extra} from "./tool_schema.mjs";
@@ -19,6 +20,7 @@ const sessions = new Map();
 const children = new Set();
 let fileJob = null;
 const inference = new InferenceQueue();
+measureOllama(process.env.STUDIO_OLLAMA_URL ?? "http://127.0.0.1:11434");
 const shutdown = new AbortController();
 const memoryJobs = new Map();
 const emit = event => process.stdout.write("STUDIO " + JSON.stringify(event) + "\n");
@@ -363,6 +365,17 @@ function requestContext(s, request) {
     if (start) context.push("Earlier exchanges are omitted. Ask if you need missing details before acting.");
   }
   const messages = request.messages.slice(start);
+  // A text-only replacement can read a previous vision conversation. Keep the
+  // originals in the SDK so a later switch back to vision can use them again.
+  if (!s.vision && messages.some(m=>m.content.some(p=>p.type==="image"))) {
+    context.push("Images from an earlier exchange have been omitted.");
+    for (const [i,m] of messages.entries()) {
+      if (m.content.some(p=>p.type==="image")) {
+        messages[i] = {...m,content:m.content.map(p=>p.type==="image"
+          ? {type:"text",text:"[Earlier image unavailable to this text-only model.]"} : p)};
+      }
+    }
+  }
   const images = [];
   const uploads = sessions.get(s.parentId)?.uploads ?? s.inheritedUploads;
   const index = messages.findLastIndex(m => m.role === "user");
@@ -451,9 +464,14 @@ const conversationPrompt = [
   "For live inspection suggest Plan. For edits suggest Act. Sandbox edits need review before merging."
 ].join(" ");
 
+function modelSettingsChanged(s,msg) {
+  return msg.model.trim()!==s.config.modelId || (msg.context || 0)!==s.requestedContext;
+}
+
 async function start(s, msg, cwd) {
   const switching = s.ready;
-  const modelId = switching ? s.config.modelId : msg.model.trim();
+  const modelId = msg.model.trim();
+  const changed = switching && modelSettingsChanged(s,msg);
   if (!modelId || modelId.includes("://")) throw Error("Select an Ollama model.");
   const previous = switching && host.readLiveSessionMessages ? await host.readLiveSessionMessages(s.id)
     : switching || msg.resume ? await host.readSessionMessages(s.id) : undefined;
@@ -466,13 +484,18 @@ async function start(s, msg, cwd) {
       if (!/^[a-f0-9]{32}$/.test(s.parentId) || s.parentId===s.id) throw Error("Invalid parent.");
       s.inheritedUploads = savedUploads(await host.readSessionMessages(s.parentId));
     }
+    cwd = await workspace(msg, s.controller.signal);
+  }
+  if (!switching || changed) {
     const setup = await modelConfig(modelId,msg);
+    s.controller.signal.throwIfAborted();
+    s.earlySkipped = s.autoSkipped = null;
     s.vision = setup.vision;
     s.local = setup.local;
     s.policy = setup.policy;
-    cwd = await workspace(msg, s.controller.signal);
   }
-  s.limit = windowFor(s.policy,msg,s.limit);
+  // Explicit changes can shrink a live window. Ordinary Auto turns only grow it.
+  s.limit = windowFor(s.policy,msg,changed ? 0 : s.limit);
   const model = providerConfig(modelId,s.limit,s.vision);
   s.controller.signal.throwIfAborted();
   const systemPrompt = s.chatOnly ? conversationPrompt : getClineDefaultSystemPrompt({
@@ -519,6 +542,7 @@ async function start(s, msg, cwd) {
             s.release = await acquire(s,rank);
           }
           s.calls++;
+          s.generation?.begin();
           if (s.measuring && s.modelStart == null) s.modelStart = performance.now();
           const update = {...requestContext(s,request),tools:request.tools.filter(tool=>available(s,tool.name))};
           if (available(s,"context_inspector") || available(s,"context_estimator"))
@@ -533,6 +557,7 @@ async function start(s, msg, cwd) {
   });
   if (info.sessionId !== s.id) throw Error("Cline returned a different session ID.");
   s.ready = true;
+  s.requestedContext = msg.context || 0;
   s.boundMode = msg.mode;
   s.boundExtras = [...s.extras].sort().join(",");
   if (!switching || s.profile) send(s,"ready",{sandbox:cwd,limit:s.limit,vision:s.vision});
@@ -590,8 +615,8 @@ async function run(msg) {
     else {
       const cwd = await workspace({...msg,sandboxed:true}, s.controller.signal);
       if (cwd !== s.config.cwd) throw Error("The sandbox location changed. Reopen the chat.");
-      if (!manual && (s.boundMode!==msg.mode || s.boundExtras!==[...s.extras].sort().join(",") ||
-          windowFor(s.policy,msg,s.limit)>s.limit))
+      if (modelSettingsChanged(s,msg) || (!manual && (s.boundMode!==msg.mode ||
+          s.boundExtras!==[...s.extras].sort().join(",") || windowFor(s.policy,msg,s.limit)>s.limit)))
         await start(s,msg,cwd);
     }
     if (!manual && !s.recentOnly && !s.cancel && msg.resume && msg.used >= s.limit*.8 &&
@@ -617,12 +642,15 @@ async function run(msg) {
       s.measuring = msg.profile === true;
       // The desktop decides whether to speak the public text stream.
       s.stream = msg.streamText ?? (s.chatOnly && !s.parentId);
-      result = await host.runTurn(turnInput(s,msg));
+      const input = turnInput(s,msg);
+      s.generation = s.profile ? new Generation() : null;
+      result = await (s.generation ? s.generation.run(()=>host.runTurn(input)) : host.runTurn(input));
     }
   } catch (e) { error = e.message; }
   finally {
     releaseModel(s);
     inference.endTurn();
+    s.generation = null;
     rejectPending(s);
     s.memory = "";
     s.extraAnswers.clear();
@@ -818,9 +846,11 @@ host.subscribe(({type,payload}) => {
       }
       if (s.stream) send(s,"delta",{text:e.text,step:s.calls});
     }
-    if (e.type === "usage" && e.inputTokens > 0) s.measured=e.inputTokens+(e.outputTokens || 0);
-    if (e.type === "usage" && e.inputTokens > 0)
-      send(s,"usage",{used:e.inputTokens + (e.outputTokens || 0),limit:s.limit});
+    if (e.type === "usage" && (e.inputTokens>0 || e.outputTokens>0)) {
+      const stats = s.generation?.usage(e);
+      if (e.inputTokens>0) s.measured=e.inputTokens+(e.outputTokens || 0);
+      send(s,"usage",{used:s.measured,limit:s.limit,stats});
+    }
     const m = e.metadata;
     // Auto's SDK "started" notice precedes the eligibility check. Announce
     // only actual attempts and pair their completion with the matching start.

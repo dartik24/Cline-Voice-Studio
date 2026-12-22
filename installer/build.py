@@ -13,7 +13,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "build/installer"
 CACHE = WORK / "cache"
-VERSION = "1.0.0"
+VERSION = "0.0.1"
 PYTHON = ("https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip",
           "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b")
 NODE = ("https://nodejs.org/dist/v24.15.0/win-x64/node.exe",

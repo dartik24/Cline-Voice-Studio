@@ -7,7 +7,7 @@ import re
 from tempfile import NamedTemporaryFile
 from urllib.request import Request, urlopen
 
-REPOSITORY = "dartik24/Cline-Voice-Studio"
+REPOSITORY = "dartik24/Liminal-Studio"
 NAME = "LiminalStudio-Setup.exe"
 VERSION = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}",re.ASCII)
 

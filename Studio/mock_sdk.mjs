@@ -80,6 +80,8 @@ globalThis.fetch = async (url, options) => {
   const content=typeof last.content==="string" ? last.content : JSON.stringify(last.content);
   const prompt=last.role==="user" ? content.split("Current user request:").at(-1).trim() : content;
   const model=body.model;
+  if (model==="text-test" && history.some(m=>m.images?.length))
+    throw Error("Image passed to a text-only model");
   if (model==="small-test" && body.options?.num_ctx !== 8192)
     throw Error("Unexpected context size "+body.options?.num_ctx);
   const message={role:"assistant",content:"Simulated final for "+model};
@@ -252,6 +254,7 @@ globalThis.fetch = async (url, options) => {
   } else if (prompt.includes("slow reply")) {
     await sleep(1200);
   }
-  const chunk={model,created_at:new Date().toISOString(),message,done:true,done_reason:"stop",eval_count:6,prompt_eval_count:5};
+  const chunk={model,created_at:new Date().toISOString(),message,done:true,done_reason:"stop",eval_count:6,prompt_eval_count:5,
+    load_duration:50e6,prompt_eval_duration:100e6,eval_duration:250e6};
   return new Response(JSON.stringify(chunk)+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
 };

@@ -19,7 +19,7 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
                              QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                              QVBoxLayout, QWidget)
 
-from engine import APP, DATA, DEFAULT_MODEL, Runtime, Session, Roster, history, write_json
+from engine import APP, DATA, DEFAULT_MODEL, CONTEXT_SIZES, Runtime, Session, Roster, history, write_json
 from permissions import AgentTools, TOOLS, READ_ONLY, allowed, load_defaults, tool_enabled
 from permissions import EXTRA, HOST, KINDS, MANUAL
 from startup import Ollama, can_start, focus_window
@@ -330,6 +330,7 @@ class Studio(QWidget):
         self.audio_status.setAlignment(Qt.AlignCenter)
         side.addWidget(self.audio_status)
         self.performance = Performance()
+        self.performance.toggle.toggled.connect(lambda opened:self.orb.setMinimumHeight(190 if opened else 300))
         side.addWidget(self.performance)
         side.addSpacing(8)
         buttons = QHBoxLayout()
@@ -386,6 +387,8 @@ class Studio(QWidget):
         self.model.setMinimumWidth(164)
         self.model.setInsertPolicy(QComboBox.NoInsert)
         self.model.editTextChanged.connect(self.change_model)
+        self.model.lineEdit().editingFinished.connect(lambda:self.change_model(self.model.currentText(),True))
+        self.model.setToolTip("Switch models between turns. The next request keeps this chat and sandbox.")
         row.addWidget(self.model)
         main.addLayout(row)
         meter = QHBoxLayout()
@@ -393,9 +396,6 @@ class Studio(QWidget):
         meter.addWidget(label("CONTEXT", "eyebrow"))
         self.context_choice = QComboBox()
         self.context_choice.setAccessibleName("Context window for this model")
-        self.context_choice.addItem("Auto",0)
-        for size in (8,16,32,64,128):
-            self.context_choice.addItem(f"{size}K",size*1024)
         self.context_choice.setStyleSheet("QComboBox {padding:3px 8px;}")
         self.context_choice.currentIndexChanged.connect(self.set_window)
         meter.addWidget(self.context_choice)
@@ -513,10 +513,29 @@ class Studio(QWidget):
             self.entry.moveCursor(self.entry.textCursor().End)
         self.entry.setFocus()
 
-    def change_model(self, value):
-        self.active.model = value.strip()
+    def change_model(self, value, commit=False):
+        s = self.active
+        value = value.strip()
+        if value==s.model:
+            return
+        if s.ready and not commit and self.model.lineEdit().isModified():
+            return  # Don't persist a partially typed model tag.
+        if not self.model.isEnabled() or (s.ready and not value):
+            self.model.setEditText(s.model)
+            return
+        s.model = value
+        s.context_size = None
+        if s.ready:
+            s.context_size = self.selected_window(s)
+        s.vision_model = s.vision = None
+        # Retain past token counts for automatic sizing, but not the old ceiling.
+        s.limit = None
+        if s.ready or s.messages:
+            self.save(s)
+            self.show_context(s,bool(self.recording))
+            self.footer.setText(f"{s.name} will use {value} on the next request. Chat and sandbox retained.")
         self.sync_window()
-        if self.active.attachments:
+        if s.attachments:
             self.render()
 
     def choose_attachments(self):
@@ -571,8 +590,7 @@ class Studio(QWidget):
                     except OSError:
                         s.vision = False
                 if not s.model or s.vision is False:
-                    status = ("Vision unavailable. Remove the image or start a chat with a vision model."
-                              if s.ready else "Vision unavailable. Choose a vision model or remove the image.")
+                    status = "Vision unavailable. Choose a vision model or remove the image."
                 elif s.vision is None:
                     status = "Checking image support…"
             elif "text" not in item:
@@ -593,35 +611,53 @@ class Studio(QWidget):
         self.attachment_note = note
         return not status
 
+    def selected_window(self,s):
+        size = s.context_size if s.context_size is not None else self.roster.contexts.get(s.model,0)
+        return min(size,16384) if s.parent_id else size
+
     def sync_window(self):
         s = self.active
-        limit = self.roster.contexts.get(s.model,0)
         self.context_choice.blockSignals(True)
-        self.context_choice.setCurrentIndex(self.context_choice.findData(limit))
+        self.context_choice.clear()
+        self.context_choice.addItem("Auto",0)
+        for size in CONTEXT_SIZES:
+            if not s.parent_id or size<=16384:
+                self.context_choice.addItem(f"{size//1024}K",size)
+        self.context_choice.setCurrentIndex(self.context_choice.findData(self.selected_window(s)))
         self.context_choice.blockSignals(False)
-        self.context_choice.setToolTip("Child agents use at most 16K." if s.parent_id else
-            "Auto considers mode, prompt size, GPU memory and loaded models. "
-            "A manual size is saved per model. Choose before starting a chat.")
+        self.context_choice.setToolTip("Change this child's window between turns, up to 16K." if s.parent_id else
+            "Change between turns. Applies to this chat and new chats using this model. "
+            "Auto considers mode, prompt size, GPU memory and loaded models.")
 
     def model_budget(self,s):
         service = getattr(self,"ollama",None)
-        return dict(context=self.roster.contexts.get(s.model),vram=self.vram,freeVram=self.free_vram,
+        return dict(context=self.selected_window(s),vram=self.vram,freeVram=self.free_vram,
                     modelBytes=service.sizes.get(s.model) if service else None,
                     used=s.used,recentUsed=s.recent_used)
 
     def set_window(self):
         s = self.active
-        if not s.model or s.ready or s.busy or s.parent_id:
+        if not s.model or not self.context_choice.isEnabled():
             self.sync_window()
             return
-        previous = self.roster.contexts.copy()
-        if self.context_choice.currentData():
-            self.roster.contexts[s.model] = self.context_choice.currentData()
-        else:
-            self.roster.contexts.pop(s.model,None)
-        if not self.save_roster():
-            self.roster.contexts = previous
-            self.sync_window()
+        size = self.context_choice.currentData()
+        if not s.parent_id:
+            previous = self.roster.contexts.copy()
+            if size:
+                self.roster.contexts[s.model] = size
+            else:
+                self.roster.contexts.pop(s.model,None)
+            if not self.save_roster():
+                self.roster.contexts = previous
+                self.sync_window()
+                return
+        s.context_size = size
+        if s.ready or s.messages:
+            s.limit = None
+            self.show_context(s,False)
+            self.footer.setText(f"{s.name} will use {self.context_choice.currentText()} on the next request. "
+                                "A smaller window may trigger compression.")
+            self.save(s)
 
     def show_settings(self):
         dialog = EngineDialog(self)
@@ -819,7 +855,8 @@ class Studio(QWidget):
         return settings
 
     def disabled_tools(self,s):
-        return sorted(k for k,v in self.tool_settings(s).items() if v == "off")
+        settings = self.tool_settings(s)
+        return sorted(k for k in settings if not tool_enabled(k,settings))
 
     def tool_options(self,s):
         settings = self.tool_settings(s)
@@ -933,7 +970,9 @@ class Studio(QWidget):
         pixel_title(self.heading,s.name)
         self.entry.setPlainText(s.draft)
         self.entry.moveCursor(self.entry.textCursor().End)
+        self.model.blockSignals(True)
         self.model.setEditText(s.model)
+        self.model.blockSignals(False)
         self.sync_window()
         self.mode.setCurrentText(s.mode.title())
         self.redraw_log()
@@ -974,8 +1013,10 @@ class Studio(QWidget):
         self.sandbox_button.setToolTip(str(self.sandbox_path(s)) if s.sandboxed
                                        else "Studio creates a private copy when you send the first task.")
         self.show_context(s, listening)
-        for w in (self.model, self.workspace, self.context_choice):
-            w.setEnabled(not (s.parent_id or s.busy or listening or s.ready or s.sandboxed))
+        self.model.setEnabled(not (self.starting or s.busy or listening or self.transcribing or locked
+                                   or child_busy or self.file_job or self.deleting))
+        self.context_choice.setEnabled(self.model.isEnabled())
+        self.workspace.setEnabled(not (s.parent_id or s.busy or listening or s.ready or s.sandboxed))
         self.mode.setEnabled(not (s.busy or listening or s.parent_id or child_busy))
         self.cancel_button.setVisible(s.busy or s.queued)
         self.cancel_button.setText("Cancel group" if s.batch else "Cancel" if s.manual_compression else "Cancel task")
@@ -1160,6 +1201,9 @@ class Studio(QWidget):
             folder = str(self.default_workspace) if number == 1 else ""
             self.sessions.append(latest.get(number) or Session(folder, agent=number))
         self.sessions.extend(children)
+        for s in self.sessions:
+            if s.ready and s.context_size is None:
+                s.context_size = self.selected_window(s)
 
 
     def save_roster(self):
@@ -1227,6 +1271,7 @@ class Studio(QWidget):
             return
         try:
             saved = Session.load(self.history_dir/(sid+".json"))
+            saved.context_size = self.selected_window(saved)
             saved.agent = number
             self.select(index)
             self.replace(saved)
@@ -1438,7 +1483,6 @@ class Studio(QWidget):
         self.recent_only.setEnabled(not (s.busy or s.queued or listening or self.deleting))
         self.compress_button.setEnabled(s.ready and not (self.applying_engine or s.busy or listening or self.deleting or
             (s.parent_id and (not s.sandboxed or getattr(self.parent_session(s),"busy",True)))))
-        self.context_choice.setVisible(not s.parent_id)
         used = s.recent_used if s.recent_only else s.used
         estimated = s.estimated and not s.recent_only
         percent = min(100, round(100*used/s.limit)) if used and s.limit else 0
@@ -1613,10 +1657,11 @@ class Studio(QWidget):
             self.run(s, prompt, attachments=attachments)
 
     def run(self, s, prompt, assignment=False, attachments=()):
+        s.context_size = self.selected_window(s)
         s.reviewing = False
         s.busy = True
         s.turn += 1
-        s.performance = Turn(s.turn,s.mode,s.voice_input)
+        s.performance = Turn(s.turn,s.mode,s.voice_input,model=s.model)
         s.voice_input = None
         s.sentences = Sentences() if s.agent not in self.roster.muted else None
         s.announced.clear()
@@ -2001,10 +2046,13 @@ class Studio(QWidget):
             self.save(s)
         elif kind == "usage":
             s.limit = msg["limit"]
-            if s.recent_only:
-                s.recent_used = msg["used"]
-            else:
-                s.used, s.estimated = msg["used"], False
+            if s.performance and s.performance.number==s.turn and msg.get("stats"):
+                s.performance.stats = msg["stats"]
+            if msg.get("used") is not None:
+                if s.recent_only:
+                    s.recent_used = msg["used"]
+                else:
+                    s.used, s.estimated = msg["used"], False
         elif kind == "compression":
             s.compressing = msg["phase"] == "started"
             if s.compressing:

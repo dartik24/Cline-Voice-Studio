@@ -21,6 +21,7 @@ from actions import LIVE
 APP = Path(__file__).resolve().parent
 DATA = data_directory()
 DEFAULT_MODEL = "gemma4:12b"
+CONTEXT_SIZES = (8192,16384,32768,65536,131072)
 
 
 class Runtime(QObject):
@@ -129,6 +130,7 @@ class Session:
         self.used = None
         self.recent_only = False
         self.recent_used = None
+        self.context_size = None  # None follows the model default until the first request. Zero means Auto.
         self.limit = None
         self.estimated = False
         self.compressing = False
@@ -219,7 +221,7 @@ class Session:
     def save(self, folder):
         data = {key: getattr(self, key) for key in ("id", "agent", "legacy", "folder", "model", "mode",
                                                     "messages", "action_details", "ready", "turn", "sandboxed",
-                                                    "recent_only", "recent_used",
+                                                    "recent_only", "recent_used", "context_size",
                                                     "used", "limit", "estimated", "parent_id", "parent_agent", "outcome")}
         data["updated"] = time.time()
         path = folder/(self.id + ".json")
@@ -258,6 +260,9 @@ class Session:
         session.sandboxed = data.get("sandboxed") is True
         session.estimated = data.get("estimated") is True
         session.recent_only = data.get("recent_only") is True
+        size = data.get("context_size")
+        if type(size) is int and size in (0,*CONTEXT_SIZES):
+            session.context_size = size
         for key in ("used", "limit", "recent_used"):
             value = data.get(key)
             if type(value) is int and value > 0:
@@ -287,10 +292,11 @@ class Roster:
             muted = data.get("muted", [])
             kept = data.get("keptChildren",{})
             tools = data.get("tools", {})
+            disabled_approvals = data.get("disabledApprovals", {})
             skills = data.get("skills", {})
             contexts = data.get("contexts")
             if isinstance(contexts,dict):
-                self.contexts = {k:v for k,v in contexts.items() if v in (8192,16384,32768,65536,131072)}
+                self.contexts = {k:v for k,v in contexts.items() if type(v) is int and v in CONTEXT_SIZES}
             split = data.get("splitCommands") is True
             unrestricted = data.get("unrestricted", [])
             if (not isinstance(numbers, list) or not isinstance(prior, dict)
@@ -302,6 +308,7 @@ class Roster:
                 numbers = [n for n in numbers if n not in children]
         except (KeyError, TypeError, ValueError, OSError):
             numbers, prior, muted, tools, unrestricted = [1, 2], {}, [], {}, []
+            disabled_approvals = {}
             skills = {}
             kept = {}
             split = True
@@ -336,6 +343,11 @@ class Roster:
                 if isinstance(choices, dict):
                     self.tools[number] = {name:mode for name,mode in choices.items()
                                           if mode in ("off","ask","auto","inherit")}
+                    saved = disabled_approvals.get(str(number)) if isinstance(disabled_approvals,dict) else None
+                    if isinstance(saved,dict):
+                        for name,mode in saved.items():
+                            if choices.get(name)=="off" and mode in ("ask","auto"):
+                                self.tools[number][name] = "off:"+mode
         if not split:
             # The old command rule applied only to the command tool that was selected.
             shell_agents = {n for n in unrestricted if type(n) is int} if isinstance(unrestricted,list) else set()
@@ -348,10 +360,22 @@ class Roster:
                     rules["sandbox_command"] = rules.pop("run_commands")
 
     def save(self):
+        # Older versions must still see disabled tools as "off".
+        tools,disabled_approvals = {},{}
+        for number,rules in self.tools.items():
+            if number not in self.numbers or not rules:
+                continue
+            key = str(number)
+            tools[key] = {}
+            for name,mode in rules.items():
+                state,_,approval = mode.partition(":")
+                tools[key][name] = state
+                if state=="off" and approval:
+                    disabled_approvals.setdefault(key,{})[name] = approval
         write_json(self.path, {"agents": sorted(self.numbers), "legacy": self.legacy,
                                "splitCommands": True, "temporaryChildren": True,
                                "keptChildren": self.kept_children,
                                "contexts":self.contexts,
                                "skills":self.skills,
                                "muted": sorted(self.muted & self.numbers),
-                               "tools": {str(n):v for n,v in self.tools.items() if n in self.numbers and v}})
+                               "tools":tools,"disabledApprovals":disabled_approvals})

@@ -57,14 +57,14 @@ def verify(payload, version=VERSION):
         first = base/"old"
         first.mkdir()
         (first/"Studio").mkdir()
-        (first/"Studio/release.txt").write_text("0.9.0")
+        (first/"Studio/release.txt").write_text("0.0.0")
         files = ["history/chat.json","memory/memory.db","agents.json","engine.json","sdk/state",
                  "sandboxes/a/index.html","sandbox-state/a.json","models/piper/example"]
         def unchanged():
             for name in files:
                 assert (profile/name).read_bytes()==name.encode(),name
             assert not (base/"LiminalStudio").exists()
-        for source, ver in ((first,"0.9.0"),(payload,version)):
+        for source, ver in ((first,"0.0.0"),(payload,version)):
             subprocess.run([WORK/"compiler/ISCC.exe","/Q","/DTestInstall",f"/DPayload={source}",
                             f"/DVersion={ver}",f"/O{base}",ROOT/"installer/Studio.iss"],check=True)
             subprocess.run([base/"LiminalStudio-Setup.exe","/VERYSILENT","/SUPPRESSMSGBOXES",

@@ -629,6 +629,82 @@ class SDK(unittest.TestCase):
                 self.assertEqual(self.take("ready",a)["limit"],expected)
                 self.assertEqual(self.take("final",a)["text"],str(expected))
 
+    def test_live_context_grows_shrinks_and_returns_to_auto(self):
+        a = uuid.uuid4().hex
+        self.send(a,model="gemma4:12b",prompt="retained marker",context=32768)
+        first = self.take("ready",a)
+        self.take("final",a)
+        marker = Path(first["sandbox"])/"pending.txt"
+        marker.write_text("pending edit")
+        for turn,(choice,limit) in enumerate([(65536,65536),(8192,8192),(0,32768)],2):
+            self.send(a,model="gemma4:12b",turn=turn,resume=True,sandboxed=True,
+                      prompt="prompt probe",context=choice,profile=True)
+            ready = self.take("ready",a)
+            self.assertEqual(ready["limit"],limit)
+            self.assertEqual(ready["sandbox"],first["sandbox"])
+            self.take("first_text",a)
+            reply = json.loads(self.take("final",a)["text"])
+            self.assertEqual(reply["window"],limit)
+            self.assertTrue(reply["prior"])
+            self.assertEqual(marker.read_text(),"pending edit")
+
+    def test_context_change_applies_before_manual_compression(self):
+        a = uuid.uuid4().hex
+        self.send(a,context=32768)
+        self.take("ready",a)
+        self.take("final",a)
+        self.send(a,"compact",turn=2,resume=True,sandboxed=True,context=16384,profile=True)
+        self.assertEqual(self.take("ready",a)["limit"],16384)
+        self.assertEqual(self.take("compression",a)["phase"],"started")
+        self.take("compacted",a)
+
+    def test_switch_model_in_place_recomputes_limits_and_keeps_context(self):
+        a = uuid.uuid4().hex
+        self.send(a,model="vision-test",prompt="retained marker",profile=True)
+        ready = self.take("ready",a)
+        self.assertTrue(ready["vision"])
+        self.take("first_text",a)
+        self.take("final",a)
+        marker = Path(ready["sandbox"])/"still-here.txt"
+        marker.write_text("unmerged")
+        for turn,model,limit in [(2,"small-test",8192),(3,"vision-test",32768)]:
+            self.send(a,turn=turn,resume=True,sandboxed=True,model=model,prompt="prompt probe",profile=True)
+            changed = self.take("ready",a)
+            self.assertEqual(changed["sandbox"],ready["sandbox"])
+            self.assertEqual(changed["limit"],limit)
+            self.assertEqual(changed["vision"],model=="vision-test")
+            self.take("first_text",a)
+            reply = json.loads(self.take("final",a)["text"])
+            self.assertTrue(reply["prior"])
+            self.assertEqual(reply["window"],limit)
+            self.assertEqual(marker.read_text(),"unmerged")
+
+    def test_text_only_switch_omits_historical_images_without_losing_them(self):
+        a = uuid.uuid4().hex
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+        self.send(a,model="vision-test",attachments=[dict(name="a.png",image="data:image/png;base64,"+png)])
+        self.take("ready",a)
+        self.take("final",a)
+        for turn,model,count in ((2,"text-test","0"),(3,"vision-test","1")):
+            self.send(a,turn=turn,model=model,resume=True,sandboxed=True,prompt="count shared frames")
+            self.assertEqual(self.take("final",a)["text"],count)
+
+    def test_turn_generation_metrics_cover_multiple_model_calls(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="request a read",profile=True)
+        self.take("ready",a)
+        usage = self.take("usage",a)
+        self.assertEqual(usage["stats"]["output"],6)
+        req = self.take("approval",a)
+        self.send(a,"answer",token=req["token"],approve=False)
+        self.take("first_text",a)
+        usage = self.take("usage",a)
+        self.assertEqual(usage["used"],11)
+        stats = usage["stats"]
+        self.assertEqual((stats["calls"],stats["input"],stats["output"]),(2,10,12))
+        self.assertEqual((stats["decodeMs"],stats["promptMs"],stats["loadMs"]),(500,200,100))
+        self.take("final",a)
+
     def test_chat_lightens_prompt_and_switches_back_without_losing_history(self):
         a = uuid.uuid4().hex
         def probe(turn,mode,prompt="prompt probe"):

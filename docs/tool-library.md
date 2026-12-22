@@ -1,6 +1,6 @@
 # Optional tools
 
-Select an agent, open **Tools and approvals**, filter by category and check **Enabled** for the tools you need. Review **In effect** and click **Save**. The 66 additions start disabled. Only enabled tools are offered to the model, so a smaller selection also keeps the prompt shorter. Start a new turn to pick up additions.
+Select an agent and open **Tools and approvals**. Use **All** or **None** beside a section to change the whole section, or check **Enabled** for individual tools. [Section controls](studio.md#agent-tools) include tools hidden by filters. Review **In effect** and click **Save**. The 66 additions start disabled. Only enabled tools are offered to the model, so a smaller selection also keeps the prompt shorter. Start a new turn to pick up additions.
 
 ![Visual inspection tools in Studio](tools.png)
 

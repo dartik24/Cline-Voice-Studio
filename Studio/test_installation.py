@@ -41,7 +41,7 @@ class Updates(unittest.TestCase):
             path = updates.download(item,self.profile,lambda *_:None)
         self.assertEqual(path.read_bytes(),self.data)
         self.assertEqual(request.call_args.args[0],
-            "https://github.com/dartik24/Cline-Voice-Studio/releases/download/v1.10.0/"+updates.NAME)
+            "https://github.com/dartik24/Liminal-Studio/releases/download/v1.10.0/"+updates.NAME)
         for name in self.files:
             self.assertEqual((self.profile/name).read_bytes(),name.encode())
 

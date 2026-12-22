@@ -1,4 +1,5 @@
 """Ephemeral timings for the selected session. Never store prompt or audio data."""
+from html import escape
 from time import perf_counter
 
 from PyQt5.QtCore import Qt
@@ -6,9 +7,11 @@ from PyQt5.QtWidgets import QWidget, QLabel, QPushButton, QVBoxLayout
 
 
 class Turn:
-    def __init__(self, number, mode, recording=None):
+    def __init__(self, number, mode, recording=None, model=""):
         self.number = number
         self.mode = mode
+        self.model = model
+        self.stats = {}
         self.started = perf_counter()
         self.values = {}
         self.origin = self.started
@@ -41,9 +44,6 @@ class Performance(QWidget):
         self.details = QLabel(objectName="soft")
         self.details.setTextFormat(Qt.RichText)
         self.details.setAlignment(Qt.AlignCenter)
-        self.details.setToolTip("Latest turn only. First audio estimates the first non-silent player frame "
-            "since the last voiced frame or Send. First text starts at the first model request. "
-            "Waits for tools and approvals count toward completion.")
         self.details.hide()
         self.title = "Performance"
         self.toggle.toggled.connect(self.expand)
@@ -58,22 +58,46 @@ class Performance(QWidget):
             self.title = "Performance"
             self.expand(self.toggle.isChecked())
             self.details.setText("Send a message to measure this agent.")
+            self.details.setToolTip("")
             return
-        values = turn.values
-        title = f"Performance   /   {turn.mode.title()}"
+        values, stats = turn.values, turn.stats
+        self.title = f"Performance / {turn.mode.title()}"
         if "First audio" in values:
-            title += f"   /   {values['First audio']/1000:.2f} s to audio"
-        self.title = title
+            self.title += f" / audio {values['First audio']/1000:.2f}s"
         self.expand(self.toggle.isChecked())
-        rows = []
-        for labels in (("End detection","Transcription"),("First text","First synthesis"),("First audio","Turn complete")):
-            if labels[0]=="End detection" and labels[0] not in values:
-                continue
-            cells = []
-            for name in labels:
-                number = f"{values[name]:,} ms" if name in values else "—"
-                cells.append(f'<td>{name}</td><td align="right" style="color:#473827">{number}</td>')
-            rows.append("<tr>"+'<td width="14"></td>'.join(cells)+"</tr>")
-        if "Queue wait" in values:
-            rows.append(f'<tr><td>Queue wait</td><td align="right" style="color:#473827">{values["Queue wait"]:,} ms</td></tr>')
-        self.details.setText('<table width="100%" cellspacing="2">'+''.join(rows)+'</table>')
+        self.details.setToolTip(escape(turn.model)+"\nLatest turn, summed across its model calls. "
+            "Output tokens divided by Ollama generation time. ~ uses the full model request time "
+            "when generation timing is unavailable. Counts can include reasoning and tool calls. "
+            "First text starts at the first model request. Audio starts at Send or the last voiced frame. "
+            "Turn time includes tools, approvals and queue waits.")
+
+        def duration(ms):
+            if ms is None:
+                return "-"
+            return f"{ms/1000:.1f} s" if ms>=10000 else f"{round(ms):,} ms"
+
+        def count(key):
+            return f"{stats[key]:,}" if key in stats else "-"
+
+        elapsed = stats.get("decodeMs") or stats.get("modelMs")
+        rate = "-"
+        if elapsed and stats.get("output"):
+            prefix = "" if stats.get("decodeMs") else "~"
+            rate = f"{prefix}{1000*stats['output']/elapsed:.1f} tok/s"
+        name = turn.model if len(turn.model)<=22 else turn.model[:19]+"..."
+        rows = [f'<tr bgcolor="#473827"><td colspan="2" style="color:#faf2dc">{escape(name)}</td>'
+                f'<td colspan="2" align="right" style="color:#faf2dc">{rate}</td></tr>']
+
+        def pair(left,a,right,b):
+            rows.append(f'<tr><td>{left}</td><td align="right">{a}</td>'
+                        f'<td style="padding-left:12px">{right}</td><td align="right">{b}</td></tr>')
+
+        pair("Input",count("input"),"Output",count("output"))
+        pair("Calls",count("calls"),"Model time",duration(stats.get("modelMs")))
+        pair("Load",duration(stats.get("loadMs")),"Prompt",duration(stats.get("promptMs")))
+        pair("Generate",duration(stats.get("decodeMs")),"Queue wait",duration(values.get("Queue wait",0)))
+        if "End detection" in values:
+            pair("End detect",duration(values["End detection"]),"Transcribe",duration(values["Transcription"]))
+        pair("First text",duration(values.get("First text")),"Synthesis",duration(values.get("First synthesis")))
+        pair("First audio",duration(values.get("First audio")),"Turn total",duration(values.get("Turn complete")))
+        self.details.setText('<table width="100%" cellspacing="1" cellpadding="1">'+''.join(rows)+'</table>')
