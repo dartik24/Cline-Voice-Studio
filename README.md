@@ -10,9 +10,30 @@ Whisper transcribes your speech, Ollama runs the selected model, the Cline SDK h
 
 [Windows installer](#windows-installer) | [Install from source](#installing-from-source) | [Updates](#updating-the-installed-app) | [First task](#try-a-first-task) | [Tools](#tools-and-skills) | [Ollama settings](docs/studio.md#ollama-startup) | [Controls](#voice-controls) | [Troubleshooting](#troubleshooting)
 
-![Studio showing a parent, two children and a delegation approval with shared filenames](docs/studio.png)
+## Studio in action
 
-*Simulated session. The parent is asking to send follow-up assignments to Agents 02 and 03.*
+These silent GIFs show the desktop app using sample files and simulated model replies.
+
+<details open>
+<summary><strong>Ask one agent a question</strong> · 9 seconds</summary>
+
+![Agent 01 streams a reply explaining a race condition with two people booking the last seat.](docs/demo-reply.gif)
+
+</details>
+
+<details>
+<summary><strong>Delegate a code review to two child agents</strong> · 16 seconds</summary>
+
+![After approval, two child agents review the checkout code and tests. The parent reports a coupon bug and suggests a test.](docs/demo-team.gif)
+
+</details>
+
+<details>
+<summary><strong>Drop a CSV into chat and ask about sales</strong> · 9 seconds</summary>
+
+![Studio reads sales.csv and reports that coffee led with 58 of the 120 cups sold.](docs/demo-files.gif)
+
+</details>
 
 > [!IMPORTANT]
 > **Choose what happens when you close Studio.** **Keep sandboxes** reopens each chat with its working files and restores child agents idle. **Discard sandboxes** removes unmerged work and child chats. To apply edits to the original project, use **To parent...** for child edits, then **Merge...** on the parent. [See sandbox retention](docs/studio.md#private-sandboxes).
@@ -199,7 +220,7 @@ Use **+ Agent** for independent tasks that can run sequentially. Agents share on
 
 1. Select the parent, choose **Act** and open **Tools and approvals**. Enable **Delegate tasks**, leave it on **Ask first** and click **Save**.
 2. Click **Attach** to add a brief, then ask “Have one child compare the code with the attached brief and another check test coverage. Summarize the gaps.”
-3. Check the assignments and shared filenames before clicking **Approve once**. Children receive document text and supported images sent in this parent chat, including earlier messages. [See attachment limits](docs/studio.md#chat-attachments).
+3. Check the [assignments and shared filenames](docs/studio.png) before clicking **Approve once**. Children receive document text and supported images sent in this parent chat, including earlier messages. [See attachment limits](docs/studio.md#chat-attachments).
 4. Select a numbered shape to inspect its work. Ask the parent to continue with a specific child by number. If there are edits, review them with **To parent...**, then **Merge...** on the parent.
 
 To retire a child, ask the parent to delete it by number. **Delete permanently** always requires your confirmation. [See what gets removed](docs/studio.md#removing-child-agents).
