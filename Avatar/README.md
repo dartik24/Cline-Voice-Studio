@@ -4,7 +4,7 @@ This optional client connects to a live Cline task in VS Code. For the standalon
 
 ## Install the VS Code bridge
 
-1. Follow the [Windows setup instructions](../README.md#install-on-windows) for Python, Node.js and FFmpeg. Run `.\Setup.cmd` from the repository root. Avatar uses the model configured in the Cline extension.
+1. Follow the [source setup instructions](../docs/install-from-source.md) for Python, Node.js and FFmpeg. Run `.\Setup.cmd` from the repository root. Avatar uses the model configured in the Cline extension.
 2. Install Cline in VS Code and make sure `code.cmd` is on PATH.
 3. From the repository root, run `.\.venv\Scripts\python.exe -B Avatar\install_bridge.py`. This packages and installs the local bridge for this checkout. It does not install the optional direct controls adapter.
 4. Open the repository root as the only folder in a trusted VS Code window. Reload the window if prompted. Use the visible Cline sidebar for panel controls.

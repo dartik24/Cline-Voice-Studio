@@ -1,6 +1,6 @@
 # Liminal Studio guide
 
-[Install](../README.md#install-on-windows) | [Update](../README.md#updating-the-installed-app) | [Attachments](#chat-attachments) | [Child agents](#delegating-work) | [Sandboxes](#private-sandboxes) | [Context](#context-usage) | [Memory](#persistent-memory) | [Approvals](#tool-approvals)
+[Install](../README.md#install-on-windows) | [Update](#application-updates) | [Controls](controls.md) | [Attachments](#chat-attachments) | [Child agents](#delegating-work) | [Sandboxes](#private-sandboxes) | [Context](#context-usage) | [Memory](#persistent-memory) | [Approvals](#tool-approvals) | [Troubleshooting](troubleshooting.md)
 
 ## Using Studio
 
@@ -349,6 +349,14 @@ If Whisper fails to load, exits unexpectedly or times out, Studio shows a messag
 
 If the message mentions `small.en`, open **Settings → Downloads and application updates**, select **Whisper small.en** and click **Continue**. Restart Studio and choose **Keep sandboxes** on exit. For a source checkout, close Studio and run `.\Setup.cmd` from the project folder. The `--no-model` option skips the voice model downloads. Existing installations with a `WHISPER_PYTHON` override should also check that the selected interpreter has the Whisper dependencies installed.
 
+## Application updates
+
+By default, the installed app checks GitHub for a newer stable release before opening chats. Choose **Yes** to download it and finish the installer, or **No** to keep working. Studio verifies the file size and SHA-256 digest reported by GitHub before starting the installer. If the check times out or you’re offline, Studio opens the current version.
+
+To stop checks, open **Settings → Downloads and application updates**, clear **Check GitHub for updates on launch**, then choose **Skip downloads** to save without downloading models. For a source checkout, follow [Update with Git](install-from-source.md#updating-an-existing-checkout).
+
+Updates and uninstalls leave the profile intact, including chat history, memory, settings, skills, SDK state and retained sandboxes. On normal exit, choose **Keep sandboxes** to retain pending work. Discarded edits cannot be recovered by updating. Ollama and downloaded models stay installed. See [where Studio keeps your files](#local-data-folder).
+
 ## Local data folder
 
 The Windows installer keeps program files under `%LOCALAPPDATA%\Programs\Liminal Studio`. Startup preferences live in `installation.json` inside your profile. The installer and uninstaller manage program files separately. To preserve unmerged edits during a manual update, close the old app and select **Keep sandboxes**.
@@ -356,6 +364,8 @@ The Windows installer keeps program files under `%LOCALAPPDATA%\Programs\Liminal
 New installations store chats, memory, settings and sandboxes in `%LOCALAPPDATA%\LiminalStudio`. Upgrades keep using the existing profile in `%LOCALAPPDATA%\ClineVoiceStudio` so saved sandbox paths still work. If both folders exist, Liminal Studio uses `LiminalStudio`. Avoid renaming a profile by hand.
 
 ## Development and troubleshooting
+
+Start with the [troubleshooting guide](troubleshooting.md) for common problems. For setup and testing, see [Install from source](install-from-source.md) and [Running tests](install-from-source.md#running-tests).
 
 - **Python environment** - A fresh setup uses a single `.venv` at the repository root. Existing installations with a separate WhisperWriter environment can still set `WHISPER_PYTHON` to its `python.exe` and use the root `.venv` for speech. The launchers also recognize the older adjacent WhisperWriter layout. Use a separate checkout if the existing environment is incompatible.
 - **SDK stopped** - Check `worker.log` in the [local data folder](#local-data-folder). Studio keeps the current log and two previous logs of about 1 MiB each. It excludes chat protocol messages. Stack traces and other diagnostic lines may contain filenames or sensitive details, so review them before sharing.
