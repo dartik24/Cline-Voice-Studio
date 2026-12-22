@@ -17,7 +17,7 @@ These silent GIFs show the desktop app using sample files, simulated model repli
 <details open>
 <summary><strong>Review a Python file in the sandbox</strong> · 13 seconds</summary>
 
-![The user approves a read of stats.py in the sandbox. Agent 01 spots a division by zero when the input list is empty and suggests a test.](docs/demo-reply.gif)
+![The user approves a read of stats.py in the sandbox. Agent 01 spots a division by zero when the input list is empty and suggests a test.](docs/demo-python-review.gif)
 
 </details>
 
