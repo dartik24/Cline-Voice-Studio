@@ -1571,6 +1571,13 @@ class Studio(QWidget):
         if not self.file_job or self.file_job[0].id != msg["id"]:
             return
         s, start_new = self.file_job
+        parent = self.parent_session(s)
+        # Independent child turns can change files without sending a report.
+        # Persist protection before re-enabling controls or updating memory.
+        protect_parent = (msg["type"]=="merged" and msg["count"]>0 and s.used_online
+                          and parent is not None and not parent.used_online)
+        if protect_parent:
+            self.record_online_use(parent)
         self.file_job = None
         self.setEnabled(True)
         self.render()
@@ -1587,13 +1594,14 @@ class Studio(QWidget):
         elif msg["type"] == "merged":
             s.learn_reply = None
             try:
-                self.memory.record_merge(s, msg.get("revisions", {}),self.parent_session(s))
+                self.memory.record_merge(s, msg.get("revisions", {}),parent)
             except (sqlite3.Error,ValueError) as exc:
                 self.footer.setText(f"Files merged but memory could not be updated. {exc}")
                 return
             destination = f"Agent {s.parent_agent:02}'s sandbox" if s.parent_id else s.folder
             text = f"Merged {msg['count']} file(s) into {destination}. {msg['remaining']} remaining."
-            parent = self.parent_session(s)
+            if protect_parent:
+                text += f" {parent.name} now requires approval for global commands and file changes."
             if parent:
                 self.add(parent,"Studio",s.name+"   /   "+text)
                 self.save(parent)

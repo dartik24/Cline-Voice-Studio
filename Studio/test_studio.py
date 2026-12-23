@@ -583,6 +583,71 @@ class Desktop(unittest.TestCase):
             self.assertEqual(len(w.children_of(w.active)),3)
             self.assertEqual([c.turn for c in w.children_of(w.active)],[2,1,1])
 
+    def test_restored_online_child_merge_protects_idle_parent_without_report(self):
+        w,parent = self.win,self.win.active
+        w.runtime = studio.Runtime(self.base,w)
+        w.runtime.event.connect(w.receive)
+        with patch.dict(os.environ,NODE_OPTIONS="--import="+(studio.APP/"mock_sdk.mjs").as_uri()):
+            w.set_tools(parent,dict.fromkeys(("delegate_tasks","editor","web_search","run_commands"),"auto"))
+            w.run(parent,"start trio")
+            self.wait(lambda:not parent.busy)
+            child = w.children_of(parent)[0]
+            w.select(w.sessions.index(child))
+            w.run(child,"search test tides & moons")
+            self.wait(lambda:not child.busy)
+            self.assertTrue(child.used_online)
+            w.run(child,"write test independent.txt")
+            self.wait(lambda:bool(child.requests))
+            w.answer(True)
+            self.wait(lambda:not child.busy)
+            self.assertFalse(parent.used_online)
+            with patch.object(w,"exit_choice",return_value=studio.QMessageBox.Save):
+                self.assertTrue(w.close())
+            self.win = w = studio.Studio(self.base,studio.Runtime,Silent,discover=False)
+            parent = w.active
+            child,sibling,_ = w.children_of(parent)
+            self.assertTrue(child.used_online)
+            w.select(w.sessions.index(child))
+            target = w.sandbox_path(parent)/"independent.txt"
+            for accept in (False,True):
+                with patch.object(studio.MergeReview,"exec_",return_value=accept):
+                    w.merge_button.click()
+                    self.wait(lambda:not w.file_job)
+                self.assertEqual(target.exists(),accept)
+                self.assertEqual(parent.used_online,accept)
+            self.assertTrue(studio.Session.load(w.history_dir/(parent.id+".json")).used_online)
+            self.assertTrue(w.protected(sibling))
+            w.select(w.sessions.index(parent))
+            self.assertIn("Protected",w.tools_button.text())
+            w.run(parent,"write test after.txt")
+            self.wait(lambda:bool(parent.requests) or not parent.busy)
+            self.assertTrue(parent.requests)
+            self.assertFalse((w.sandbox_path(parent)/"after.txt").exists())
+            w.answer(False)
+            self.wait(lambda:not parent.busy)
+
+    def test_child_merge_protection_requires_a_change_and_survives_memory_failure(self):
+        w,parent = self.win,self.win.active
+        child = studio.Session(parent.folder,agent=3)
+        child.parent_id,child.parent_agent = parent.id,parent.agent
+        w.sessions.append(child)
+        w.sandbox_operation(child,"merge")
+        self.reply(child,"merged",count=1,remaining=0)
+        self.assertFalse(parent.used_online)
+        child.used_online = True
+        w.sandbox_operation(child,"merge")
+        self.reply(child,"sandbox_error",text="Conflict")
+        self.assertFalse(parent.used_online)
+        w.sandbox_operation(child,"merge")
+        self.reply(child,"merged",count=0,remaining=1)
+        self.assertFalse(parent.used_online)
+        w.sandbox_operation(child,"merge")
+        with patch.object(w.memory,"record_merge",side_effect=ValueError("unavailable")):
+            self.reply(child,"merged",count=1,remaining=1,revisions={"old.py":None})
+        self.assertTrue(parent.used_online)
+        self.assertIn("Protected",w.tools_button.text())
+        self.assertFalse(w.sessions[1].used_online)
+
     def test_exit_retires_running_and_queued_children_but_keeps_parent(self):
         w = self.win
         a = w.active
