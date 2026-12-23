@@ -1,6 +1,16 @@
 # Liminal Studio backlog
 
-These items are deferred. No implementation order or release date has been set.
+These items are deferred. No release dates have been set.
+
+## Inference engines and GPU management
+
+The [engine selector](docs/studio.md#inference-engines) supports Ollama, Basalt, LM Studio and vLLM. Next steps include setup, hardware testing and finer control over GPU memory.
+
+- Add optional Basalt-Ada installation and profiles for upstream Basalt, Basalt-RTX40 and community builds. Explore llama.cpp and SGLang.
+- Show load state, GPU cost and manual **Unload** and **Stop** controls. Distinguish loaded models from installed ones across all providers.
+- Measure free VRAM during switches. Queue model loads when another agent needs the GPU, verify recovery after startup failure and preserve external servers.
+- Test voice, streaming, tool calls, vision, delegation, context compression, memory and approvals on each live engine. Current automated coverage uses simulated servers.
+- Benchmark Qwen4-35B-A3B at 32K context on the RTX 4060 Ti 16 GB with Basalt-Ada. Compare time to first audio, generation speed and memory use against Ollama.
 
 ## Linux desktop support
 

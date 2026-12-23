@@ -13,6 +13,7 @@ from PyQt5.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
 from identity import TITLE
+from providers import cache_format, policy_values, terminate_tree
 
 # Only these values may cross the settings file / process boundary.
 ENGINE_OPTIONS = {
@@ -91,6 +92,21 @@ def focus_window(pid):
     return True
 
 
+class OllamaServer:
+    """Keep the original process handle for the server and its model runners."""
+    def __init__(self,process):
+        self.process = process
+
+    def poll(self):
+        return self.process.poll()
+
+    def terminate(self):
+        terminate_tree(self.process)
+
+    def wait(self,timeout):
+        return self.process.wait(timeout=timeout)
+
+
 def start_server(settings=None):
     url = ollama_url()
     if not can_start(url):
@@ -103,11 +119,11 @@ def start_server(settings=None):
         if not installed.is_file():
             raise FileNotFoundError("Install Ollama or add ollama.exe to PATH.")
         exe = str(installed)
-    # The model service is shared and may outlive this window. Never close a user's server.
-    return subprocess.Popen(
+    # Keep this handle so Studio can retire its own server without touching other instances.
+    return OllamaServer(subprocess.Popen(
         [exe, "serve"], cwd=Path(exe).parent, env=dict(os.environ, **(settings or {}), OLLAMA_HOST=host),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP))
 
 
 class Ollama(QObject):
@@ -117,8 +133,10 @@ class Ollama(QObject):
     def __init__(self, parent=None, settings_path=None):
         super().__init__(parent)
         self.server = None
+        self.closing = False
         self.settings_path = settings_path
         self.launched_with = None
+        self.policy = policy_values({})
         self.quantizations = {}
         self.sizes = {}
         self.url = ollama_url()
@@ -133,19 +151,47 @@ class Ollama(QObject):
     def owns_server(self):
         return self.server is not None and self.server.poll() is None
 
+    def cancel_startup(self):
+        # A pending Qt reply or delayed restart can otherwise launch a new
+        # process after the window has already closed its original server.
+        self.closing = True
+        self.retry.stop()
+
+    def launch_options(self,options=None):
+        if options is None:
+            options = load_engine(self.settings_path) if self.settings_path else {}
+        options = options.copy()
+        p = self.policy
+        if p["timeout"]:
+            options["OLLAMA_LOAD_TIMEOUT"] = f'{p["timeout"]//60}m'
+        if p["keep"] is not None:
+            seconds = p["keep"]
+            options["OLLAMA_KEEP_ALIVE"] = str(seconds) if seconds<=0 else f"{seconds//60}m"
+        if p["limit"]:
+            options["OLLAMA_MAX_LOADED_MODELS"] = str(p["limit"])
+        if p["cache"]:
+            options["OLLAMA_KV_CACHE_TYPE"] = cache_format("ollama",p["cache"])
+            if p["cache"] in (4,8):
+                options["OLLAMA_FLASH_ATTENTION"] = "1"
+        return options
+
     def reconnect(self):
         """Called only after confirmation. Never target an external process."""
-        self.deadline = time.monotonic() + 25
+        if self.closing:
+            return
+        self.deadline = time.monotonic() + (self.policy["timeout"] or 25)
         self.retry.stop()
         if self.owns_server():
             try:
                 self.server.terminate()
-            except OSError as exc:
+            except (OSError,subprocess.SubprocessError) as exc:
                 self.finished.emit([],f"Could not stop Ollama. {exc}")
                 return
         self.wait_for_exit()
 
     def wait_for_exit(self):
+        if self.closing:
+            return
         if self.owns_server():
             if time.monotonic() >= self.deadline:
                 self.finished.emit([],"Ollama is still stopping. Retry in Settings.")
@@ -156,6 +202,8 @@ class Ollama(QObject):
         self.check()
 
     def check(self):
+        if self.closing:
+            return
         if not self.url:
             self.finished.emit([], "Invalid OLLAMA_HOST. Use an HTTP or HTTPS address without credentials.")
             return
@@ -165,6 +213,8 @@ class Ollama(QObject):
 
     def received(self, reply):
         reply.deleteLater()
+        if self.closing:
+            return
         error = reply.error()
         if error == QNetworkReply.NoError:
             try:
@@ -189,7 +239,7 @@ class Ollama(QObject):
             return
         if error == QNetworkReply.ConnectionRefusedError and self.server is None and can_start(self.url):
             try:
-                settings = load_engine(self.settings_path) if self.settings_path else {}
+                settings = self.launch_options()
                 self.server = start_server(settings)
                 self.launched_with = settings
             except OSError as exc:

@@ -76,9 +76,9 @@
   "Diagnostics": [
     ["gpu_monitor","GPU monitor","Read NVIDIA utilization and video memory with nvidia-smi."],
     ["system_resources","System resources","Measure local CPU load and available physical RAM."],
-    ["model_benchmark","Model benchmark","Time a fixed short tool-free generation on this local Ollama model.","","manual"],
+    ["model_benchmark","Model benchmark","Time a fixed short tool-free generation on this local model.","","manual"],
     ["model_compare","Compare models","Compare local model replies and speed for a question on this and another agent's model.","agent question","manual"],
     ["context_estimator","Estimate context","Estimate available context and the cost of an optional text sample.","query?"],
-    ["inference_monitor","Inference monitor","List resident local Ollama models and their memory and context allocations."]
+    ["inference_monitor","Inference monitor","List models and any context or memory details the selected server reports."]
   ]
 }

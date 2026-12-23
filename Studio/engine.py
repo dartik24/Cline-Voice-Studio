@@ -113,7 +113,7 @@ def write_json(path, data):
 
 
 class Session:
-    def __init__(self, folder="", model=DEFAULT_MODEL, agent=1):
+    def __init__(self, folder="", model=DEFAULT_MODEL, agent=1, *, inherit=None):
         self.agent = agent
         self.parent_id = None
         self.parent_agent = None
@@ -127,6 +127,8 @@ class Session:
         self.id = uuid.uuid4().hex
         self.folder = folder
         self.model = model
+        self.engine = inherit.engine if inherit else "ollama"
+        self.engine_models = inherit.engine_models.copy() if inherit else {}
         self.sandboxed = False
         self.used = None
         self.recent_only = False
@@ -219,8 +221,13 @@ class Session:
         return next((" ".join(text.split())[:70] for role, text in self.messages
                      if role=="You"), "New session")
 
+    @property
+    def model_key(self):
+        return self.model if self.engine=="ollama" else self.engine+":"+self.model
+
     def save(self, folder):
         data = {key: getattr(self, key) for key in ("id", "agent", "legacy", "folder", "model", "mode",
+                                                    "engine", "engine_models",
                                                     "messages", "action_details", "ready", "turn", "sandboxed",
                                                     "recent_only", "recent_used", "context_size", "used_online",
                                                     "used", "limit", "estimated", "parent_id", "parent_agent", "outcome")}
@@ -234,6 +241,13 @@ class Session:
         if uuid.UUID(data["id"]).hex != path.stem:
             raise ValueError("Invalid session ID")
         session = cls(data["folder"], data["model"])
+        from providers import NAMES
+        session.engine = data.get("engine","ollama")
+        if session.engine not in NAMES:
+            raise ValueError("Unknown inference engine")
+        choices = data.get("engine_models",{})
+        if isinstance(choices,dict):
+            session.engine_models = {k:v for k,v in choices.items() if k in NAMES and isinstance(v,str)}
         session.agent = data.get("agent")
         session.legacy = session.agent is None or data.get("legacy", False)
         if session.agent is not None and (type(session.agent) is not int or session.agent < 1):

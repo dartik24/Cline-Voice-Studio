@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import threading
 import time
+from urllib.parse import urlsplit
 
 from PyQt5.QtCore import QDir, QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel,
@@ -16,6 +17,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel,
 from engine import APP, DATA, write_json
 from identity import TITLE
 from startup import can_start, ollama_url, start_server
+from providers import request
 import updates
 
 RELEASE = APP/"release.txt"
@@ -50,22 +52,41 @@ def install_ollama():
                       "ollama.com/download/windows or retry after updating App Installer.")
 
 
+def ollama_ready():
+    # Probing via the CLI can wake the desktop app outside Studio's control.
+    url = urlsplit(ollama_url())
+    try:
+        result = request(url.port or 80,"/api/tags",host=url.hostname)
+        if not isinstance(result,dict) or not isinstance(result.get("models"),list):
+            raise ValueError("Unexpected Ollama response. Check the local server address.")
+        return True
+    except ConnectionRefusedError:
+        return False
+
+
 def pull_model(model, progress):
     if model not in MODELS or not can_start(ollama_url()) or not ollama_program():
         raise ValueError("Choose a local Ollama installation to download models.")
+    temporary = None
+    try:
+        if not ollama_ready():
+            from startup import load_engine
+            temporary = start_server(load_engine(DATA/"engine.json"))
+            for _ in range(30):
+                time.sleep(.5)
+                if ollama_ready():
+                    break
+            else:
+                raise OSError("Ollama did not start. Open Ollama and try again.")
+        download_model(model,progress)
+    finally:
+        if temporary is not None:
+            temporary.terminate()
+            temporary.wait(timeout=8)
+
+
+def download_model(model,progress):
     env = dict(os.environ,OLLAMA_HOST=ollama_url())
-    def ready():
-        return not subprocess.run([ollama_program(),"list"],env=env,capture_output=True,
-                                  creationflags=HIDDEN,timeout=8).returncode
-    if not ready():
-        from startup import load_engine
-        start_server(load_engine(DATA/"engine.json"))
-        for _ in range(30):
-            time.sleep(.5)
-            if ready():
-                break
-        else:
-            raise OSError("Ollama did not start. Open Ollama and try again.")
     with subprocess.Popen([ollama_program(),"pull",model],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                           text=True,errors="replace",creationflags=HIDDEN,env=env) as proc:
         for line in proc.stdout:

@@ -33,12 +33,14 @@ The [activity label](studio.md#agent-activity) follows each agent through action
 
 | Action | Control |
 | --- | --- |
-| Switch models | Choose another [Ollama model](studio.md#switching-models) between turns. The agent keeps its chat, memory and sandbox. |
+| Switch engines | Use the [engine menu](studio.md#inference-engines) beside the model. The refresh icon checks the server and reloads its model list. |
+| Switch models | Choose another [model](studio.md#switching-models) between turns. The agent keeps its chat, memory and sandbox. |
 | Change the context window | Between turns, use [Context](studio.md#context-usage) to choose **Auto** or **8K** through **128K**. The next request uses the new setting in the same chat. Children are limited to **16K**. |
 | Speed up long chats | Check **Recent turns** beside the context meter in any mode. Studio sends the current request and up to three previous exchanges. Uncheck it when you need older instructions or attachments. |
 | Reduce context usage | Watch the token meter and click **Compress** while the agent is idle. Your visible chat stays intact. |
 | Check response time | Expand **Performance** below the avatar for [tokens per second, token counts, model calls and voice timings](studio.md#performance). |
-| Tune Ollama startup | Open **Settings** next to **Memory** to choose KV cache precision, Flash Attention, memory and loading options for all agents. [See when settings apply](studio.md#ollama-startup). |
+| Manage model loading | Open [Settings → Global](studio.md#global-model-settings) for load timeout, idle release, model count and KV cache precision. |
+| Tune an engine | Open **Settings → Inference engines** and choose a server. Basalt has cache and GPU reserve controls. [Ollama settings](studio.md#ollama-startup) include Flash Attention. |
 
 ## Tools and permissions
 

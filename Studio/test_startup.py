@@ -1,5 +1,6 @@
 """Startup checks for the native desktop launcher, without starting any services."""
 import io
+import json
 import os
 from pathlib import Path
 from queue import Queue
@@ -13,9 +14,183 @@ from PyQt5.QtNetwork import QNetworkReply
 from PyQt5.QtWidgets import QApplication
 
 import startup
+import providers
 from engine import Runtime
 from startup import start_server
 
+
+class Engines(unittest.TestCase):
+    def test_global_capacity_releases_oldest_idle_and_protects_busy_models(self):
+        with TemporaryDirectory() as folder:
+            pool = providers.Pool(Path(folder))
+            pool.policy.update(limit=2,keep=120)
+            pool.ollama_url = "http://127.0.0.1:11434"
+            first,second = ("ollama","one"),("ollama","two")
+            pool.resident = {first:1,second:2}
+            with patch.object(providers,"request",return_value={}) as post:
+                with self.assertRaisesRegex(OSError,"busy"):
+                    pool.make_room({first,second})
+                post.assert_not_called()
+                pool.make_room({first})
+                self.assertEqual(post.call_args.args[2],{"model":"two","keep_alive":0})
+                self.assertEqual(list(pool.resident),[first])
+                self.assertFalse(pool.expired(120,set()))
+                self.assertFalse(pool.expired(125,{first}))
+                self.assertEqual(pool.expired(125,set()),[first])
+
+    def test_lmstudio_only_unloads_instances_loaded_by_studio(self):
+        with TemporaryDirectory() as folder:
+            pool = providers.Pool(Path(folder))
+            pool.policy.update(limit=1,timeout=300)
+            pool.owned["lmstudio"]=providers.Owned(None,pool.settings["lmstudio"],"")
+            existing = {"models":[{"key":"external","loaded_instances":[{"id":"outside"}]}]}
+            with patch.object(providers,"request",side_effect=[existing,existing,{"instance_id":"ours"},{}]) as http:
+                pool.prepare(("lmstudio","external"),set())
+                pool.prepare(("lmstudio","local"),set())
+                self.assertEqual(http.call_args.kwargs["timeout"],300)
+                pool.release(("lmstudio","local"))
+                self.assertEqual(http.call_args.args[2],{"instance_id":"ours"})
+                self.assertEqual(http.call_count,4)
+
+    def test_basalt_cache_overrides_and_global_fallback(self):
+        with TemporaryDirectory() as folder:
+            pool = providers.Pool(Path(folder))
+            pool.policy["cache"]=4
+            self.assertEqual(pool.launch_config("basalt","Qwen4-35B-A3B")["cache"],"nvfp4")
+            self.assertIsNone(pool.launch_config("basalt","unknown")["cache"])
+            pool.settings["basalt"]["kv"]="int8"
+            self.assertEqual(pool.launch_config("basalt","Qwen4-35B-A3B")["cache"],"int8")
+            pool.policy["cache"]=8
+            self.assertEqual(pool.launch_config("vllm","local")["cache"],"fp8")
+
+    def test_managed_basalt_launch_and_stop_only_its_process_tree(self):
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base/"basalt.exe").touch()
+            (base/"Local Qwen.basalt").write_bytes(b"pack")
+            pool = providers.Pool(base)
+            pool.settings["basalt"].update(folder=folder,exe=str(base/"basalt.exe"))
+            proc = Mock(pid=7890)
+            proc.poll.return_value = None
+            with patch.object(pool,"discover",side_effect=[ConnectionRefusedError(),
+                    {"Local Qwen":{"status":"loaded"}}]), patch.object(providers.subprocess,"Popen",
+                    return_value=proc) as start, patch.object(providers.subprocess,"run") as end:
+                end.return_value.returncode = 0
+                pool.connect("basalt","")
+                self.assertEqual(start.call_args.args[0][1:3],["serve","--config"])
+                cfg=json.loads((base/"basalt-server.json").read_text())
+                self.assertEqual(cfg["server"],{"host":"127.0.0.1","port":8080})
+                self.assertEqual(cfg["models"][0]["alias"],"Local Qwen")
+                pool.policy["keep"] = 0
+                key = ("basalt","Local Qwen")
+                self.assertEqual(pool.expired(float("inf"),set()),[])
+                pool.prepare(key,set())
+                self.assertEqual(pool.expired(float("inf"),set()),[key])
+                pool.stop("basalt")
+                pool.stop("basalt")
+                end.assert_called_once()
+                self.assertIn("7890",end.call_args.args[0])
+                proc.wait.assert_called_once()
+
+    def test_lmstudio_releases_its_daemon_only_if_it_still_owns_it(self):
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            pool = providers.Pool(base)
+            exe = base/"lms.exe"
+            exe.touch()
+            pool.settings["lmstudio"]["exe"] = str(exe)
+            started = {"status":"running","isDaemon":True,"pid":42}
+            for current in (started,dict(started,pid=44)):
+                with patch.object(providers,"lms") as cli, patch.object(providers,"lm_status",
+                        side_effect=[{"running":False},{"running":True,"port":1234}]), \
+                        patch.object(providers,"daemon_status",side_effect=[{"status":"not-running"},started,current]):
+                    pool.launch("lmstudio","")
+                    pool.stop("lmstudio")
+                    calls = [c.args[1:] for c in cli.call_args_list]
+                    self.assertEqual(("daemon","down") in calls,current==started)
+                    self.assertEqual(("server","stop") in calls,current==started)
+
+    def test_lmstudio_unload_error_still_releases_other_models_and_stops_api(self):
+        with TemporaryDirectory() as folder:
+            pool = providers.Pool(Path(folder))
+            pool.owned["lmstudio"] = providers.Owned(None,pool.settings["lmstudio"],"",15)
+            pool.instances = {("lmstudio","a"):"a",("lmstudio","b"):"b"}
+            with patch.object(providers,"daemon_status",return_value={"pid":15}), \
+                    patch.object(providers,"lm_status",return_value={"running":True,"port":1234}), \
+                    patch.object(providers,"request",side_effect=[providers.HTTPException("closed"),{}]) as api, \
+                    patch.object(providers,"lms") as cli:
+                with self.assertRaisesRegex(OSError,"Model unload failed"):
+                    pool.stop("lmstudio")
+                self.assertEqual([c.args[2]["instance_id"] for c in api.call_args_list],["a","b"])
+                cli.assert_called_once_with(pool.settings["lmstudio"],"server","stop")
+                self.assertFalse(pool.owned)
+                self.assertFalse(pool.instances)
+
+    def test_lm_and_vllm_lifecycle(self):
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            pool = providers.Pool(base)
+            exe = base/"lms.exe"
+            exe.touch()
+            pool.settings["lmstudio"]["exe"]=str(exe)
+            with patch.object(providers,"daemon_status",return_value={"status":"running","pid":15}), \
+                    patch.object(providers,"lms") as cli, patch.object(providers,"lm_status",
+                    side_effect=[{"running":False},{"running":True,"port":1234}]):
+                pool.launch("lmstudio","")
+                self.assertIn("127.0.0.1",cli.call_args.args)
+                pool.stop("lmstudio")
+                self.assertEqual(cli.call_args.args[1:],("server","stop"))
+                self.assertFalse(any(c.args[1]=="daemon" for c in cli.call_args_list))
+            proc = Mock()
+            proc.poll.return_value = None
+            pool.settings["vllm"].update(model="/models/with spaces",parser="hermes")
+            with patch.object(providers.subprocess,"Popen",return_value=proc) as start:
+                pool.launch("vllm","")
+                args = start.call_args.args[0]
+                self.assertIn("/models/with spaces",args)
+                self.assertIn("--enable-auto-tool-choice",args)
+                compile(args[args.index("-c")+1],"vllm-launcher","exec")
+                self.assertIn("127.0.0.1",args)
+                pool.stop("vllm")
+                proc.stdin.close.assert_called_once()
+                proc.wait.assert_called_once()
+
+    def test_no_launch_on_port_collision_or_manual_mode(self):
+        with TemporaryDirectory() as folder:
+            pool = providers.Pool(Path(folder))
+            with patch.object(pool,"launch") as start, patch.object(pool,"discover",
+                    side_effect=[ValueError("wrong service"),ConnectionRefusedError()]):
+                with self.assertRaises(ValueError):
+                    pool.connect("basalt","")
+                pool.settings["basalt"]["auto"]=False
+                with self.assertRaisesRegex(OSError,"automatic startup"):
+                    pool.connect("basalt","")
+                start.assert_not_called()
+
+    def test_catalogues_are_filtered_and_report_real_limits(self):
+        model = {"id":"qwen4","context_length":8192,"architecture":{"input_modalities":["text","image"]}}
+        self.assertEqual(providers.models("basalt",{"data":[model]})["qwen4"]["limit"],8192)
+        self.assertTrue(providers.models("basalt",{"data":[model]})["qwen4"]["vision"])
+        lm = {"models":[{"type":"embedding","key":"embed"},{"type":"llm","key":"local",
+              "max_context_length":65536,"loaded_instances":[{"id":"local","config":{"context_length":16384}}]}]}
+        self.assertEqual(list(providers.models("lmstudio",lm)),["local"])
+        self.assertEqual(providers.models("lmstudio",lm)["local"]["limit"],16384)
+        self.assertEqual(providers.models("vllm",{"data":[{"id":"a","max_model_len":32768}]})["a"]["limit"],32768)
+
+    def test_basalt_pack_and_managed_shutdown(self):
+        with TemporaryDirectory() as folder:
+            base=Path(folder)
+            for name in ("test.basalt","bad.basalt.incomplete","test.gguf"):
+                (base/name).write_bytes(b"pack")
+            pool=providers.Pool(base)
+            pool.settings["basalt"]["folder"]=folder
+            self.assertEqual(list(pool.packs()),["test"])
+            with patch.object(providers,"request",return_value={"data":[{"id":"external"}]}), \
+                    patch.object(providers.subprocess,"Popen") as spawn:
+                self.assertIn("external",pool.connect("basalt",""))
+                pool.stop("basalt")
+                spawn.assert_not_called()
+            self.assertFalse(pool.owned)
 
 class Startup(unittest.TestCase):
     @classmethod
@@ -146,6 +321,16 @@ class Startup(unittest.TestCase):
         self.done.assert_called_once()
         self.service.retry.start.assert_not_called()
         self.spawn.assert_not_called()
+
+    def test_late_probe_cannot_restart_ollama_after_shutdown(self):
+        self.service.cancel_startup()
+        self.reply(QNetworkReply.ConnectionRefusedError)
+        self.spawn.assert_not_called()
+        self.service.retry.start.assert_not_called()
+        with patch.object(self.service.network,"get") as get:
+            self.service.check()
+            self.service.wait_for_exit()
+            get.assert_not_called()
 
     def test_server_runs_hidden_and_local(self):
         with patch.object(startup.shutil, "which", return_value=r"C:\Tools\ollama.exe"), \

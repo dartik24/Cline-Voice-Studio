@@ -6,7 +6,7 @@
 
 Liminal Studio is a Windows app for working with Cline agents by voice or keyboard. Ask an agent to review a Python file, compare documents or split a code review between two agents. Each chat works in a private copy of your project, and you choose which changes to merge.
 
-Whisper transcribes your voice, Ollama runs the model, and Piper reads replies as they arrive. Studio uses the Cline SDK and runs without a browser or VS Code.
+Whisper transcribes your voice and Piper reads replies as they arrive. Studio uses the Cline SDK and runs without a browser or VS Code. Ollama is the default. Source builds also support [Basalt, LM Studio and vLLM](docs/studio.md#inference-engines).
 
 ## Studio in action
 

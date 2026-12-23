@@ -4,7 +4,7 @@
 
 ## Using Studio
 
-1. Studio checks `http://127.0.0.1:11434/api/tags` by default. Set `OLLAMA_HOST` before launch to choose a different server for model discovery, chat and context management. Studio can start Ollama automatically on a local HTTP loopback address. Start remote servers and HTTPS proxies separately. A remote endpoint receives model inputs and disables automatic exchange summaries. Studio waits for the model list before enabling Send. Ollama stays available after Studio closes. Saved chats retain their model.
+1. Studio starts with Ollama by default. Saved chats retain their [engine](#inference-engines) and model. Set `OLLAMA_HOST` before launch to override `http://127.0.0.1:11434`. Start remote Ollama servers and HTTPS proxies separately. A remote endpoint receives model inputs and disables automatic exchange summaries.
 2. On a fresh install, Agent 01 starts in `projects\Starter` under the [local data folder](#local-data-folder). Source checkouts use the repository’s `task` folder. Click **Folder** to change it. Choose a working folder for each additional agent. Use **New session** to change folders. You can [switch models](#switching-models) in the same session.
 3. All modes can speak while the model is writing. **Chat** disables all agent tools. **Plan** allows read and search requests. **Act** also supports editing, running commands and fetching web content. Review tool input before approving. Leave **Global commands** disabled to block Windows shell execution.
 4. Press **Space** with an empty composer, or click the center shape and pause after speaking. A second press cancels recording. Speech sends automatically when the input is empty. With an existing draft, the transcript is appended for review. **Enter** sends and **Shift+Enter** adds a line.
@@ -18,13 +18,51 @@ Independent agents can work concurrently. Studio runs one model request at a tim
 
 The status beside the agent name follows the current action. Hover over a smaller shape to see another agent's status. **Thinking** appears while waiting for the model to produce a reply or request a tool. During a tool call, the label describes the operation, such as **Searching the web**, **Reading files**, **Coding**, **Running command** or **Running tests**. Afterward it shows **Reviewing results** until the next action or reply. Streaming text shows **Writing reply**, with **Coding** inside a fenced code block. These labels use local events and do not request a separate model summary.
 
+### Global model settings
+
+Open **Settings → Global** for preferences shared by all agents. These apply to Studio-managed models. **Engine default** leaves the choice to the engine and any saved engine-specific settings. **Reset tab** resets only the visible tab.
+
+| Setting | Effect |
+| --- | --- |
+| Model load timeout | Allow 2, 5, 10 or 20 minutes for startup or loading. Studio uses the server readiness deadline for Basalt and vLLM, the model load request timeout for LM Studio and the Ollama load timeout for Ollama. |
+| Keep models loaded | Pick immediate release after use, an idle interval or until exit. Engine default keeps the original behavior of stopping unused servers when switching. |
+| Maximum loaded models | Set a shared limit of 1 to 4 chat models. Studio releases the least recently used idle model first. When every slot is busy, finish the other task or raise the limit before retrying. |
+| KV cache precision | Select the precision of the working cache. Weight precision comes from the selected model file or tag. |
+
+For a single GPU, try **1** model and **5 minutes** of idle time. Active turns and memory summaries protect their models. Basalt and vLLM run a single model per managed server, so releasing one stops that server. The next request restarts it and continues the chat. External servers and models already loaded independently in LM Studio are outside the limit. LM Studio's managed loading requires its [load](https://lmstudio.ai/docs/developer/rest/load) and [unload](https://lmstudio.ai/docs/developer/rest/unload) APIs.
+
+Ollama supports F16, Q8 and Q4. For supported Basalt Qwen packs Studio maps those choices to FP16, INT8 and NVFP4. [vLLM](https://docs.vllm.ai/en/latest/cli/serve/) uses float16 or FP8 on compatible hardware. The 4-bit preference leaves vLLM unchanged. LM Studio retains its own cache configuration.
+
+### Inference engines
+
+Choose an idle agent and use the menu beside the model. Studio checks the selected engine on localhost and starts it if needed. The model list belongs to that engine. Click the refresh icon after downloading a model or restarting a service. New children inherit their parent's engine and model.
+
+Open **Settings → Inference engines** to change the following defaults. Install Basalt, LM Studio or vLLM separately. For those three engines, clear **Start if offline** if you prefer to start the server yourself.
+
+| Engine | Default port | How to get started |
+| --- | --- | --- |
+| Ollama | 11434 | Setup offers Ollama. Open **Inference engines → Ollama** for [startup options](#ollama-startup). |
+| Basalt | 8080 | Studio looks for `basalt-v*-windows-x64` under your Windows home directory. Check the executable and models folder. For [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), finish downloading the Qwen4 pack, then select **Basalt**. Studio starts one completed `.basalt` file at a time using a version 2 configuration. Choosing another pack restarts that server. |
+| LM Studio | 1234 | Select [lms.exe](https://lmstudio.ai/docs/cli/serve/server-start). Download a language model in LM Studio and enable just-in-time loading, or load it there yourself. Studio uses the [local model catalogue](https://lmstudio.ai/docs/developer/rest/list) when available. |
+| vLLM | 8000 | Start a local server yourself, or install Python 3 and [vLLM](https://docs.vllm.ai/en/latest/cli/serve/) in the default WSL distribution. For automatic startup, enter the Linux executable path and an absolute local model directory. Supply the model's tool parser for automatic tool calls. Enable vision only for a model that supports images. |
+
+For the three additional engines, Studio expects an OpenAI-compatible server on `127.0.0.1` without required API credentials. Use a trusted local service. It receives prompts, conversation context, attachments and tool results. Studio cannot verify where another program forwards them.
+
+On normal exit, Studio stops every server it started, even after an engine switch or when you keep a sandbox. This includes Ollama and Basalt model runners and the vLLM process group in WSL. For LM Studio, it unloads the model instances it tracked, stops its API server and closes a headless daemon only if Studio started it.
+
+Servers already running when Studio connected stay open, as does the LM Studio desktop app. If Ollama already runs in the Windows tray and you want Studio to manage it, quit Ollama before opening Studio.
+
+Under **Inference engines → Basalt**, choose **Use global preference**, **Pack default** or a specific KV format. An explicit format overrides the Global tab. Check support for your pack before switching. **GPU reserve** leaves the selected amount of memory free in MiB. Zero keeps the model default. Basalt-Ada 0.10.0-ada.2 manages attention internally and exposes no Flash Attention switch.
+
+If a switch fails, check the message at the bottom of Studio. For managed launches, check `basalt-startup.log` or `vllm-startup.log` in the [local data folder](#local-data-folder). Settings live there in `providers.json`. Lower **Launch context** if the model runs out of memory. For these servers, **Auto** budgets up to 32K tokens, or 16K for children, subject to the reported server limit. Changing the chat budget does not reconfigure a running server.
+
 ### Ollama startup
 
-Open **Settings** beside **Memory**. The options apply to all agents and other apps using the same Ollama server. Studio stores your choices in `engine.json` in the [local data folder](#local-data-folder). **Inherit** keeps your environment or Ollama defaults. **Reset** selects Inherit for every row. Save to keep that change.
+Open **Settings → Inference engines → Ollama**. The options apply to all agents and other apps using the same Ollama server. Studio stores your choices in `engine.json` in the [local data folder](#local-data-folder). **Inherit** keeps your environment or Ollama defaults. Dimmed rows follow Global. Choose **Engine default** on the Global tab to restore their saved values.
 
 ![Example startup settings with Q8 cache precision and Flash Attention enabled](ollama-settings.png)
 
-- **Save** stores choices for the next time Studio starts a local server. Restarting Studio alone can reuse a server that is still running.
+- **Save** stores choices for the next time Studio starts Ollama. If you start Ollama separately, Studio reuses that server with its existing settings.
 - **Save and restart** appears when this instance of Studio launched Ollama. Wait until agents and background summaries finish. Confirming the restart unloads models and can interrupt other applications using that server.
 - **Save and connect** checks for a server first. To apply the settings, quit the Ollama tray app or stop your separately launched server before clicking. If a server is still running, Studio reconnects without changing it. Remote servers and HTTPS endpoints are managed separately.
 
@@ -133,7 +171,7 @@ Studio rejects unrecognized tool arguments and rechecks file targets when each o
 
 ## Switching models
 
-Select the agent and wait for its current work to finish. Choose an installed model in the **Ollama** dropdown, or type its full name and press **Enter**. Studio saves the choice for that chat and uses it on the next request. The agent keeps its number, transcript, memory, permissions, draft and sandbox, including unmerged work. You can also select an idle child and change its model independently.
+Select the agent and wait for its current work to finish. Choose a model beside the engine menu. For Ollama you can also type its full name and press **Enter**. Studio remembers the last model per engine in the chat. The agent keeps its number, transcript, memory, permissions, draft and sandbox, including unmerged work. You can also select an idle child and change its model independently.
 
 Studio checks the new model's context limit and vision support. A smaller window can cause an earlier compression. When switching from vision to text, Studio leaves earlier images out of requests to the text model. Switching back to vision makes those images available again if they are still in the active context.
 
@@ -144,6 +182,8 @@ The bar shows the latest input and output token count for the selected chat and 
 For faster follow-ups in a long chat, check **Recent turns** beside the meter. Studio sends the current request and up to three previous exchanges, including their tool calls and results. It keeps the transcript and working history. Uncheck it before relying on an older instruction, decision or attachment. Memory, files shared with children, tool permissions and the model's configured window are unchanged. This setting starts off and is saved per chat across **Chat**, **Plan** and **Act**.
 
 Choose **Auto** or a fixed size from **8K** to **128K** in **Context** before the first message or between turns. The next message or manual compression uses the new setting. The meter waits for the actual limit. Reducing the window can trigger compression of earlier exchanges. Your full transcript, draft, memory and sandbox stay in place.
+
+For Basalt, the launch context is the server ceiling. Studio checks the prepared request with Basalt's local `/v1/messages/count_tokens` endpoint and limits the reply to the remaining space in the chat window. If compression leaves too much history, Studio omits the oldest whole exchanges, then older tool calls with their results as needed. A notice appears in chat. The saved transcript stays intact. If the current prompt, required tools or newest result alone cannot fit, reduce the input or raise **Context**. A Basalt build without the counting endpoint cannot verify the limit and Studio stops the request.
 
 Studio saves the selection with the conversation and uses it as the default for new chats with that model. Other active conversations keep their own settings. Changing models picks up the selected model's default. You can also adjust an idle child independently using **Auto**, **8K** or **16K**. A child's selection leaves the model default unchanged.
 
@@ -197,7 +237,7 @@ Studio assigns project facts and goals to **Project**, and personal preferences 
 
 **Agent memory** summarizes your goal and the outcome together in one or two sentences. For example, a discussion of recent files might produce “The violet panel was identified as the place to find the five most recently opened documents.” Studio keeps the three most recent distinct recaps per chat. Summaries of preferences and next steps can last longer. Notes you explicitly save keep your wording.
 
-After an eligible reply, Studio asks the selected local Ollama model for a private summary in the background. This separate request uses a limited amount of text from both messages. It has no tools or chat history, and the summary is never spoken. It can take a moment to appear in **Memory**. If Ollama is unavailable or the summary fails the checks for length, copying or sensitive content, Studio skips that recap. Existing notes are not rewritten.
+After an eligible reply, Studio asks the selected local model for a private summary in the background. This separate request uses a limited amount of text from both messages. It has no tools or chat history, and the summary is never spoken. It can take a moment to appear in **Memory**. If the engine is unavailable or the summary fails the checks for length, copying or sensitive content, Studio skips that recap. Existing notes are not rewritten.
 
 **Project memory** tracks sandbox changes by file, even when the reply only says “Done.” A child merge updates the parent's pending work. A merge into the original project records the merged paths, including deletions, even without an earlier note. Partial merges leave the other files pending. Fenced code examples in replies are labeled as proposals. Studio skips the code block itself.
 

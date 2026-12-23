@@ -1,4 +1,4 @@
-// Fixed Crossref endpoints and tool-free requests to confirmed local Ollama models.
+// Fixed Crossref endpoints and tool-free requests to local inference servers.
 import {papers,blockedReason,sensitiveTarget} from "./research.mjs";
 export const networkTools=new Set([...papers,"agent_consult","model_compare","model_benchmark","inference_monitor"]);
 
@@ -48,7 +48,7 @@ async function academic(s,name,{doi,query},signal,send) {
 function localURL(s) {
   const url=new URL(s.config.baseUrl);
   if (!s.local || !["localhost","127.0.0.1","[::1]"].includes(url.hostname))
-    throw Error("Requires a local Ollama session.");
+    throw Error("Requires a local model session.");
   return url.origin;
 }
 
@@ -60,6 +60,7 @@ async function checkModel(base,model,signal) {
 }
 
 export async function embed(s,values,signal,acquire) {
+  if (s.config.providerId==="openai-compatible") return null;
   try {
     const base=localURL(s), model=process.env.STUDIO_EMBED_MODEL || "embeddinggemma";
     await checkModel(base,model,signal);
@@ -76,7 +77,10 @@ export async function embed(s,values,signal,acquire) {
 export async function onlineTool(s,name,args,signal,send,acquire) {
   if (papers.has(name)) return academic(s,name,args,signal,send);
   const base=localURL(s);
+  const compatible=s.config.providerId==="openai-compatible";
   if (name==="inference_monitor") {
+    if (compatible) return (await json(base+"/v1/models",signal)).data.map(({id,context_length,max_model_len})=>
+      ({name:id,context_length:context_length || max_model_len}));
     const {models}=await json(base+"/api/ps",signal);
     return models.map(({name,size,size_vram,context_length})=>({name,size,size_vram,context_length}));
   }
@@ -85,15 +89,19 @@ export async function onlineTool(s,name,args,signal,send,acquire) {
   const models=name==="agent_consult"?[peer.model]:name==="model_compare"?[s.config.modelId,peer.model]:[s.config.modelId];
   const results=[];
   for (const model of models) {
-    await checkModel(base,model,signal);
+    if (!compatible) await checkModel(base,model,signal);
     const release=await acquire();
     try {
       const start=performance.now();
-      const result=await json(base+"/api/chat",signal,{model,stream:false,think:false,
-        options:{num_ctx:Math.min(s.limit || 8192,8192),num_predict:name==="model_benchmark"?80:512,temperature:0},
-        messages:[{role:"user",content:name==="model_benchmark"?"List the first twenty prime numbers in order.":args.question}]},90000);
-      if (!result.message?.content) throw Error("No answer returned.");
-      results.push({model,answer:result.message.content,elapsed_ms:Math.round(performance.now()-start),
+      const count=name==="model_benchmark"?80:512;
+      const messages=[{role:"user",content:name==="model_benchmark"?"List the first twenty prime numbers in order.":args.question}];
+      const result=compatible ?
+        await json(base+"/v1/chat/completions",signal,{model,stream:false,messages,max_tokens:count,temperature:0},90000) :
+        await json(base+"/api/chat",signal,{model,stream:false,messages,think:false,
+          options:{num_ctx:Math.min(s.limit || 8192,8192),num_predict:count,temperature:0}},90000);
+      const answer=compatible?result.choices?.[0]?.message?.content:result.message?.content;
+      if (!answer) throw Error("No answer returned.");
+      results.push({model,answer,elapsed_ms:Math.round(performance.now()-start),
         tokens_per_second:result.eval_duration>0?result.eval_count*1e9/result.eval_duration:null});
     } finally {release();}
   }

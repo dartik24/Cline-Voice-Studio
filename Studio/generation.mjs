@@ -1,6 +1,7 @@
 // Ollama's final streaming record includes timings that the SDK drops. Observe
 // only the active agent's chat response and pass every byte through immediately.
 import {AsyncLocalStorage} from "node:async_hooks";
+import {budgetBasalt} from "./basalt.mjs";
 
 const current = new AsyncLocalStorage();
 
@@ -8,6 +9,15 @@ export function measureOllama(base) {
   const original = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     const call = current.getStore()?.call;
+    if (/^http:\/\/127\.0\.0\.1:\d+\/v1\/chat\/completions$/.test(String(url))) {
+      try {
+        options = await budgetBasalt(original,url,{...options,redirect:"error"});
+      } catch (error) {
+        options?.signal?.throwIfAborted();
+        // Report a non-retryable request error. Never retry without the cap.
+        return Response.json({error:{message:error.message,type:"invalid_request_error"}},{status:400});
+      }
+    }
     const response = await original(url,options);
     if (!call || String(url)!==base+"/api/chat" || !response.ok || !response.body) return response;
     const decoder = new TextDecoder();

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import updates
 import installation
@@ -68,6 +68,26 @@ class Updates(unittest.TestCase):
             installation.provision(dict(ollama=True,whisper=False,piper=False,model=None),None)
             install.assert_not_called()
             pull.assert_not_called()
+
+    def test_model_download_always_releases_only_its_temporary_server(self):
+        for existing,code in [(False,0),(False,1),(True,0)]:
+            with patch.dict(os.environ,OLLAMA_HOST="127.0.0.1:11434"), \
+                    patch.object(installation,"ollama_program",return_value="ollama.exe"), \
+                    patch.object(installation,"ollama_ready",side_effect=[existing,True]), \
+                    patch.object(installation,"start_server") as start, \
+                    patch.object(installation.subprocess,"Popen") as pull, \
+                    patch.object(installation.time,"sleep"):
+                pull.return_value.__enter__.return_value=Mock(stdout=[],returncode=code)
+                if code:
+                    with self.assertRaises(OSError):
+                        installation.pull_model(installation.MODELS[0],None)
+                else:
+                    installation.pull_model(installation.MODELS[0],None)
+                if existing:
+                    start.assert_not_called()
+                else:
+                    start.return_value.terminate.assert_called_once()
+                    start.return_value.wait.assert_called_once()
 
     def test_detect_ollama_outside_path(self):
         with patch.dict(os.environ,LOCALAPPDATA=str(self.profile)), patch.object(installation.shutil,"which",return_value=None):

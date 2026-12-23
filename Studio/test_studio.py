@@ -745,6 +745,111 @@ class Desktop(unittest.TestCase):
         self.assertEqual({row["status"] for row in reports},{"Completed","Failed","Cancelled"})
         self.assertFalse(parent.batch)
 
+    def test_engine_preferences_and_failure_restore(self):
+        from engine_menu import EngineDialog
+        from providers import Pool
+        w = self.win
+        w.models_loaded(["first"],"")
+        dialog = EngineDialog(w)
+        dialog.providers["basalt"]["port"].setValue(8412)
+        dialog.save(False)
+        self.assertEqual(Pool(self.base).settings["basalt"]["port"],8412)
+        with patch.object(w.pool,"connect",side_effect=OSError("missing pack")):
+            w.provider.setCurrentText("Basalt")
+            self.wait(lambda:not w.connecting)
+        self.assertIn("missing pack",w.footer.text())
+        self.assertEqual(w.model.currentText(),"first")
+        self.assertEqual(w.provider.currentText(),"Ollama")
+        self.assertTrue(w.send_button.isEnabled())
+
+    def test_exit_stops_managed_ollama_tree_even_when_another_engine_is_selected(self):
+        w = self.win
+        w.active.engine = "basalt"
+        w.pool.policy["keep"] = -1
+        proc = Mock(pid=93421)
+        proc.poll.return_value = None
+        with patch("startup.subprocess.Popen",return_value=proc), patch("startup.shutil.which",return_value="ollama.exe"):
+            from startup import start_server
+            w.ollama.server = start_server()
+        with patch("providers.subprocess.run") as kill:
+            kill.return_value.returncode = 0
+            self.close_window()
+            kill.assert_called_once()
+            self.assertEqual(kill.call_args.args[0][1:],["/PID","93421","/T","/F"])
+            proc.wait.assert_called_once()
+
+    def test_exit_preserves_external_ollama_even_if_models_were_listed(self):
+        self.win.models_loaded(["local"],"")
+        with patch("providers.subprocess.run") as kill:
+            self.close_window()
+            kill.assert_not_called()
+
+    def test_switch_protects_active_ollama_then_retires_it(self):
+        w,s = self.win,self.win.active
+        w.models_loaded(["first"],"")
+        proc = w.ollama.server = Mock()
+        proc.poll.return_value = None
+        other = w.sessions[1]
+        other.busy = True
+        with patch.object(w.pool,"connect",return_value={"qwen":{"limit":8192}}):
+            w.provider.setCurrentText("Basalt")
+            self.wait(lambda:not w.connecting)
+        proc.terminate.assert_not_called()
+        other.busy = False
+        w.pending_summaries[(other.id,1)] = (other,{})
+        w.retire_unused()
+        proc.terminate.assert_not_called()
+        w.pending_summaries.clear()
+        w.retire_unused()
+        proc.terminate.assert_called_once()
+        with patch.object(w.ollama,"check",side_effect=lambda:w.models_loaded(["first"],"")):
+            w.provider.setCurrentText("Ollama")
+        self.assertEqual((s.engine,s.model),("ollama","first"))
+        self.assertTrue(w.send_button.isEnabled())
+
+    def test_children_use_selected_engine_and_peers_stay_local(self):
+        w,parent = self.win,self.win.active
+        with patch.object(w.pool,"connect",return_value={"qwen":{"limit":32768,"vision":True}}):
+            w.provider.setCurrentText("Basalt")
+            self.wait(lambda:not w.connecting)
+        self.assertEqual(w.tool_options(parent)["peers"],[])
+        w.set_tools(parent,{"delegate_tasks":"ask"})
+        w.run(parent,"delegate")
+        w.delegate(parent,dict(tasks=["Review this file"],token="one"))
+        child, = w.children_of(parent)
+        self.assertEqual((child.engine,child.model),("basalt","qwen"))
+        self.assertIsNot(child.engine_models,parent.engine_models)
+        request = w.runtime.messages[-1]
+        self.assertEqual(request["parentId"],parent.id)
+        self.assertEqual(request["engine"],"basalt")
+        self.assertTrue(request["engineVision"])
+        self.reply(child,"final",text="done")
+        self.reply(parent,"final",text="done")
+
+    def test_provider_selection_is_per_agent_and_preserved_in_history(self):
+        w,s = self.win,self.win.active
+        w.models_loaded(["local-tools:latest"],"")
+        w.entry.setPlainText("draft")
+        for engine,label in [("basalt","Basalt"),("lmstudio","LM Studio"),("vllm","vLLM")]:
+            with patch.object(w.pool,"connect",return_value={engine:{"limit":16384,"vision":True}}):
+                w.provider.setCurrentText(label)
+                self.wait(lambda:not w.connecting)
+            self.assertEqual(s.engine,engine)
+            self.assertEqual(w.model.currentText(),engine)
+            self.assertEqual(w.model.count(),1)
+            self.assertEqual(w.entry.toPlainText(),"draft")
+            self.assertEqual(w.model_budget(s)["engineLimit"],16384)
+        w.run(s,"hello")
+        self.assertEqual(w.runtime.messages[-1]["engine"],"vllm")
+        self.assertFalse(w.provider.isEnabled())
+        self.reply(s,"final",text="done")
+        saved=studio.Session.load(w.history_dir/(s.id+".json"))
+        self.assertEqual(saved.engine,"vllm")
+        self.assertEqual(saved.engine_models["basalt"],"basalt")
+        self.choose(1)
+        self.assertEqual(w.provider.currentText(),"Ollama")
+        self.assertEqual(w.model.currentText(),"local-tools:latest")
+
     def test_switch_model_idle_agent_keeps_chat_draft_and_sandbox(self):
         w = self.win
         w.models_loaded(["original","second"],"")
@@ -2410,6 +2515,70 @@ class Desktop(unittest.TestCase):
         from actions import LIVE
         self.assertFalse(set(studio.TOOLS)-LIVE.keys())
 
+    def test_evicted_pack_wakes_before_next_prompt_and_preserves_chat(self):
+        from providers import Owned
+        w,s = self.win,self.win.active
+        s.engine,s.model = "basalt","qwen"
+        w.model_lists["basalt"] = {"qwen":{"limit":32768}}
+        w.pool.policy.update(limit=1,keep=0)
+        process = Mock()
+        process.poll.return_value = 0
+        launch = Owned(process,w.pool.launch_config("basalt","qwen"),"qwen")
+        w.pool.owned["basalt"] = launch
+        w.run(s,"First")
+        self.wait(lambda:not w.loading)
+        self.assertEqual(w.runtime.messages[-1]["prompt"],"First")
+        w.retire_unused()
+        self.assertIn("basalt",w.pool.owned)
+        self.reply(s,"ready",sandbox="existing",vision=False,limit=32768)
+        self.reply(s,"final",text="Done.")
+        if w.pending_summaries:
+            w.retire_unused()
+            self.assertIn("basalt",w.pool.owned)
+            self.reply(s,"summary",text="The first test task finished.")
+        w.retire_unused()
+        self.wait(lambda:not w.trimming)
+        self.assertIn("basalt",w.pool.parked)
+        def wake(name,model):
+            w.pool.owned[name] = launch
+            return w.model_lists[name]
+        with patch.object(w.pool,"connect",side_effect=wake) as restart:
+            w.run(s,"Follow up")
+            self.wait(lambda:not w.loading)
+            restart.assert_called_once_with("basalt","qwen")
+        self.assertTrue(w.runtime.messages[-1]["resume"])
+        self.assertEqual(w.runtime.messages[-1]["prompt"],"Follow up")
+        self.reply(s,"final",text="Done.")
+
+    def test_global_settings_tabs_and_persistence(self):
+        from engine_menu import EngineDialog
+        from providers import Pool
+        w = self.win
+        dialog = EngineDialog(w)
+        self.assertEqual([dialog.tabs.tabText(i) for i in range(2)],["Global","Inference engines"])
+        self.assertEqual([dialog.engines.tabText(i) for i in range(4)],["Ollama","Basalt","LM Studio","vLLM"])
+        self.assertTrue(dialog.engines.widget(0).isAncestorOf(dialog.flash))
+        basalt = dialog.providers["basalt"]
+        basalt["kv"].setCurrentIndex(basalt["kv"].findData("nvfp4"))
+        basalt["reserve"].setValue(1024)
+        for key,value in dict(timeout=300,keep=120,limit=2,cache=8).items():
+            field = dialog.shared[key]
+            field.setCurrentIndex(field.findData(value))
+        dialog.save(False)
+        stored = Pool(self.base)
+        policy = stored.policy
+        self.assertEqual(stored.settings["basalt"]["reserve"],1024)
+        self.assertEqual(stored.launch_config("basalt","Qwen4-35B-A3B")["cache"],"nvfp4")
+        self.assertEqual(policy["limit"],2)
+        self.assertEqual(policy["timeout"],300)
+        self.assertEqual(policy["keep"],120)
+        self.assertEqual(policy["cache"],8)
+        self.assertEqual(w.ollama.launch_options()["OLLAMA_MAX_LOADED_MODELS"],"2")
+        self.assertEqual(w.ollama.launch_options()["OLLAMA_KV_CACHE_TYPE"],"q8_0")
+        self.assertEqual(w.ollama.launch_options()["OLLAMA_FLASH_ATTENTION"],"1")
+        self.assertEqual(w.ollama.launch_options()["OLLAMA_KEEP_ALIVE"],"2m")
+        self.assertEqual(w.ollama.launch_options()["OLLAMA_LOAD_TIMEOUT"],"5m")
+
     def test_engine_menu_saves_without_mutating_external_server(self):
         from engine_menu import EngineDialog
         w = self.win
@@ -2425,6 +2594,7 @@ class Desktop(unittest.TestCase):
         self.assertEqual(again.cache.currentData(),"q8_0")
         again.flash.setCurrentIndex(again.flash.findData("0"))
         self.assertEqual(again.cache.currentData(),"f16")
+        again.tabs.setCurrentIndex(1)
         again.reset()
         again.save(False)
         self.assertEqual(json.loads((self.base/"engine.json").read_text()),{})

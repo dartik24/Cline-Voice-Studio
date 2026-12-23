@@ -66,7 +66,7 @@ class Performance(QWidget):
             self.title += f" / audio {values['First audio']/1000:.2f}s"
         self.expand(self.toggle.isChecked())
         self.details.setToolTip(escape(turn.model)+"\nLatest turn, summed across its model calls. "
-            "Output tokens divided by Ollama generation time. ~ uses the full model request time "
+            "Output tokens divided by engine generation time. ~ uses the full model request time "
             "when generation timing is unavailable. Counts can include reasoning and tool calls. "
             "First text starts at the first model request. Audio starts at Send or the last voiced frame. "
             "Turn time includes tools, approvals and queue waits.")

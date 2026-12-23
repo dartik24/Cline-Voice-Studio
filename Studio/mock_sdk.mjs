@@ -33,6 +33,33 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 let searches = 0;
 globalThis.fetch = async (url, options) => {
   const target = new URL(url);
+  if (target.pathname==="/v1/messages/count_tokens" && target.hostname==="127.0.0.1") {
+    const {messages}=JSON.parse(options.body);
+    const text=JSON.stringify(messages);
+    const input_tokens=text.includes("oversized attachment") ? 107636 :
+      text.includes("window probe") ? (text.includes("older turn")?107636:60000) : 63;
+    return Response.json({input_tokens});
+  }
+  if (target.pathname==="/v1/chat/completions" && target.hostname==="127.0.0.1") {
+    const body=JSON.parse(options.body);
+    const {model,messages}=body;
+    const text=JSON.stringify(messages.at(-1).content);
+    if (!body.stream) return Response.json({choices:[{message:{role:"assistant",content:'{"summary":"Local summary."}'}}]});
+    const edit=text.includes("compatible edit") && messages.at(-1).role==="user";
+    const probe=text.includes("window probe") || text.includes("oversized attachment");
+    const cap=body.max_completion_tokens ?? body.max_tokens;
+    const label=probe ? JSON.stringify({older:JSON.stringify(messages).includes("older turn"),cap}) : null;
+    const prior=messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("Simulated final"));
+    const delta=edit ? {tool_calls:[{index:0,type:"function",id:"tool-1",function:{name:"editor",
+      arguments:JSON.stringify({path:"probe.txt",old_text:"",new_text:"private"})}}]} :
+      {content:label || target.port+" "+(prior?"history":"fresh")};
+    const chunks=[{delta:{role:"assistant",...delta},finish_reason:null},
+      {delta:{},finish_reason:edit?"tool_calls":"stop"}].map(choice=>({id:"r",object:"chat.completion.chunk",
+        created:1,model,choices:[{index:0,...choice}]}));
+    chunks.push({choices:[],usage:{prompt_tokens:63,completion_tokens:8,total_tokens:71}});
+    return new Response(chunks.map(row=>"data: "+JSON.stringify(row)+"\n\n").join("")+"data: [DONE]\n\n",
+      {headers:{"Content-Type":"text/event-stream"}});
+  }
   if (target.href === "http://localhost:11500/api/ps") {
     return Response.json({models:[{name:"resident",context_length:32768,size:9*2**30,size_vram:9*2**30}]});
   }

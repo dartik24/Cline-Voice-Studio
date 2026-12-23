@@ -66,7 +66,23 @@ export function windowFor(policy, msg, current=0) {
   return Math.min(policy.ceiling,Math.max(floor,target,fit(overhead+input),current,policy.warm));
 }
 
+export function endpoint(options) {
+  if (options.engine===undefined || options.engine==="ollama") return baseUrl;
+  if (!["basalt","lmstudio","vllm"].includes(options.engine) ||
+      !Number.isInteger(options.port) || options.port<1 || options.port>65535)
+    throw Error("Choose a valid local inference engine and port.");
+  return "http://127.0.0.1:"+options.port+"/v1";
+}
+
 export async function modelConfig(modelId, options={}) {
+  if (options.engine && options.engine!=="ollama") {
+    endpoint(options);
+    const reported = options.engineLimit;
+    const ceiling = Number.isSafeInteger(reported) && reported>0 ? reported : 32768;
+    const target = [...windows,131072].includes(options.context) ? options.context : 32768;
+    return {local:true,vision:options.engineVision===true,
+      policy:{fixed:Math.min(target,ceiling,options.parentId ? 16384 : Infinity)}};
+  }
   if (!baseUrl) throw Error("Invalid OLLAMA_HOST. Check the Studio configuration.");
   let info = {};
   try {
@@ -88,10 +104,12 @@ export async function modelConfig(modelId, options={}) {
   return {policy:windowPolicy(info,options,loaded),local,vision};
 }
 
-export function providerConfig(modelId,contextWindow,vision) {
+export function providerConfig(modelId,contextWindow,vision,options={}) {
   const knownModels = {[modelId]:{contextWindow}};
   if (vision) knownModels[modelId].capabilities = ["images","tools"];
-  const provider = {providerId:"ollama", modelId, baseUrl, knownModels};
+  const provider = {providerId:"ollama", modelId, baseUrl:endpoint(options), knownModels};
+  if (options.engine && options.engine!=="ollama")
+    Object.assign(provider,{providerId:"openai-compatible",apiKey:"liminal-local"});
   const config = {...provider, compaction:{enabled:true, strategy:"agentic",
     preserveRecentTokens:Math.floor(contextWindow/5), summarizer:{...provider, maxOutputTokens:2048}}};
   return config;
@@ -99,7 +117,7 @@ export function providerConfig(modelId,contextWindow,vision) {
 
 // A separate tool-free request keeps memory generation out of Cline's history,
 // token meter, approval stream and spoken reply.
-export async function summarizeExchange(model,limit,exchange,signal) {
+export async function summarizeExchange(model,limit,exchange,signal,config) {
   const instruction = [
     "Summarize a completed exchange for the agent's private memory in one or two short sentences.",
     "Paraphrase both the user's goal and the actual outcome together in third person, in the user's language.",
@@ -109,19 +127,22 @@ export async function summarizeExchange(model,limit,exchange,signal) {
     exchange.sandbox ? "Mention that edits were in a sandbox. Never imply they were merged." : "",
     exchange.external ? "Report findings as attributed claims, not verified facts." : ""
   ].join(" ");
-  const result = await fetch(baseUrl+"/api/chat",{
+  const compatible = config?.providerId==="openai-compatible";
+  const messages = [{role:"system",content:instruction},{role:"user",content:JSON.stringify(exchange)}];
+  const result = await fetch(compatible ? config.baseUrl+"/chat/completions" : baseUrl+"/api/chat",{
     method:"POST",redirect:"error",signal:AbortSignal.any([signal,AbortSignal.timeout(60000)]),
     headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({
+    body:JSON.stringify(compatible ? {model,stream:false,messages,temperature:0.1,max_tokens:512} : {
       model,stream:false,think:false,
       options:{num_ctx:limit,num_predict:160,temperature:0.1},
       format:{type:"object",properties:{summary:{type:"string"}},required:["summary"],additionalProperties:false},
-      messages:[{role:"system",content:instruction},{role:"user",content:JSON.stringify(exchange)}]
+      messages
     })
   });
   if (!result.ok) throw Error("Local summary unavailable.");
   const data = await result.json();
-  return JSON.parse(data.message.content).summary;
+  const content = compatible ? data.choices[0].message.content : data.message.content;
+  return JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g,"")).summary;
 }
 
 // Only completed exchanges can be folded into an automatic summary. A large
@@ -171,7 +192,7 @@ export async function compact(host, s) {
     agentId:s.id, conversationId:s.id, parentAgentId:null, iteration:0,
     messages, apiMessages:messages, systemPrompt:config.systemPrompt, tools:[],
     abortSignal:controller.signal,
-    model:{id:config.modelId, provider:"ollama", info:config.knownModels[config.modelId]},
+    model:{id:config.modelId, provider:config.providerId, info:config.knownModels[config.modelId]},
     emitStatusNotice:(_, metadata) => { if (metadata.phase === "completed") metrics = metadata; }
   });
   controller.signal.throwIfAborted();

@@ -24,6 +24,8 @@ from permissions import AgentTools, TOOLS, READ_ONLY, allowed, load_defaults, to
 from permissions import EXTRA, HOST, KINDS, MANUAL, ONLINE_NOTICE, ONLINE_REVIEW
 from startup import Ollama, can_start, focus_window
 from engine_menu import EngineDialog
+from inference import Inference
+from providers import NAMES
 from identity import TITLE, set_taskbar_identity, shell_icon
 from workspaces import MergeReview, discard, forget_copy, keep_copy
 from memory import Memory, command, project_save_requested, project_summary
@@ -172,7 +174,9 @@ def label(text, name=""):
     return widget
 
 
-class Studio(QWidget):
+class Studio(QWidget,Inference):
+    connection_result = pyqtSignal(object)
+    model_result = pyqtSignal(object)
     gpu_reading = pyqtSignal(int,int)
     recorded = pyqtSignal(object, str)
     volume = pyqtSignal(float)
@@ -228,6 +232,7 @@ class Studio(QWidget):
         self.free_vram = None
         self.ollama = Ollama(self,data/"engine.json")
         self.ollama.finished.connect(self.models_loaded)
+        self.init_inference(data)
         self.applying_engine = False
         self.build()
         self.whisper = Whisper(self)
@@ -251,8 +256,9 @@ class Studio(QWidget):
             if shutil.which("nvidia-smi"):
                 self.gpu_timer.start()
                 self.check_gpu()
-            self.footer.setText("Connecting to local Ollama...")
-            self.ollama.check()
+            self.discover_engines = True
+            self.starting = False
+            self.refresh_provider()
             QTimer.singleShot(0, self.warm_start)
 
     def check_gpu(self):
@@ -311,7 +317,7 @@ class Studio(QWidget):
         self.memory_button = button("Memory", self.show_memory,"compact")
         brand.addWidget(self.memory_button)
         self.settings_button = button("Settings",self.show_settings,"compact")
-        self.settings_button.setToolTip("Ollama startup settings for all agents")
+        self.settings_button.setToolTip("Inference engines and startup settings for all agents")
         brand.addWidget(self.settings_button)
         side.addLayout(brand)
         stats = QHBoxLayout()
@@ -381,15 +387,29 @@ class Studio(QWidget):
         row.addWidget(self.workspace, 1)
         self.sandbox_button = button("Open sandbox", self.open_sandbox)
         row.addWidget(self.sandbox_button)
-        row.addWidget(label("Ollama", "soft"))
+        self.provider = QComboBox()
+        self.provider.setAccessibleName("Inference engine")
+        self.provider.setToolTip("Switch this agent's local engine between turns")
+        for name,title in NAMES.items():
+            self.provider.addItem(title,name)
+        self.provider.currentIndexChanged.connect(self.switch_provider)
+        row.addWidget(self.provider)
         self.model = QComboBox()
         self.model.setEditable(True)
         self.model.setMinimumWidth(164)
+        self.model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.model.setInsertPolicy(QComboBox.NoInsert)
         self.model.editTextChanged.connect(self.change_model)
         self.model.lineEdit().editingFinished.connect(lambda:self.change_model(self.model.currentText(),True))
         self.model.setToolTip("Switch models between turns. The next request keeps this chat and sandbox.")
         row.addWidget(self.model)
+        self.refresh_models = button("",self.refresh_provider,"compact")
+        self.refresh_models.setIcon(QIcon(str(APP/"refresh.svg")))
+        self.refresh_models.setAccessibleName("Refresh models")
+        self.refresh_models.setFixedWidth(30)
+        self.refresh_models.setStyleSheet("padding:3px;")
+        self.refresh_models.setToolTip("Reconnect and list local models for this engine")
+        row.addWidget(self.refresh_models)
         main.addLayout(row)
         meter = QHBoxLayout()
         meter.setSpacing(5)
@@ -523,7 +543,14 @@ class Studio(QWidget):
         if not self.model.isEnabled() or (s.ready and not value):
             self.model.setEditText(s.model)
             return
+        if s.engine!="ollama" and value not in self.model_lists.get(s.engine,{}):
+            self.sync_provider()
+            return
+        if s.engine=="basalt" and ("basalt" in self.pool.owned or "basalt" in self.pool.parked):
+            self.connect_provider(s,"basalt",value)
+            return
         s.model = value
+        s.engine_models[s.engine] = value
         s.context_size = None
         if s.ready:
             s.context_size = self.selected_window(s)
@@ -535,7 +562,7 @@ class Studio(QWidget):
             self.show_context(s,bool(self.recording))
             self.footer.setText(f"{s.name} will use {value} on the next request. Chat and sandbox retained.")
         self.sync_window()
-        if s.attachments:
+        if s.attachments or s.engine!="ollama":
             self.render()
 
     def choose_attachments(self):
@@ -586,7 +613,7 @@ class Studio(QWidget):
                 if s.model and s.vision_model!=s.model and not self.starting:
                     s.vision_model,s.vision = s.model,None
                     try:
-                        self.runtime.send(dict(op="vision",id=s.id,model=s.model))
+                        self.runtime.send(dict(op="vision",id=s.id,model=s.model,**self.engine_args(s)))
                     except OSError:
                         s.vision = False
                 if not s.model or s.vision is False:
@@ -612,7 +639,7 @@ class Studio(QWidget):
         return not status
 
     def selected_window(self,s):
-        size = s.context_size if s.context_size is not None else self.roster.contexts.get(s.model,0)
+        size = s.context_size if s.context_size is not None else self.roster.contexts.get(s.model_key,0)
         return min(size,16384) if s.parent_id else size
 
     def sync_window(self):
@@ -632,8 +659,8 @@ class Studio(QWidget):
     def model_budget(self,s):
         service = getattr(self,"ollama",None)
         return dict(context=self.selected_window(s),vram=self.vram,freeVram=self.free_vram,
-                    modelBytes=service.sizes.get(s.model) if service else None,
-                    used=s.used,recentUsed=s.recent_used)
+                    modelBytes=service.sizes.get(s.model) if service and s.engine=="ollama" else None,
+                    used=s.used,recentUsed=s.recent_used,**self.engine_args(s))
 
     def set_window(self):
         s = self.active
@@ -644,9 +671,9 @@ class Studio(QWidget):
         if not s.parent_id:
             previous = self.roster.contexts.copy()
             if size:
-                self.roster.contexts[s.model] = size
+                self.roster.contexts[s.model_key] = size
             else:
-                self.roster.contexts.pop(s.model,None)
+                self.roster.contexts.pop(s.model_key,None)
             if not self.save_roster():
                 self.roster.contexts = previous
                 self.sync_window()
@@ -665,7 +692,7 @@ class Studio(QWidget):
         dialog.deleteLater()
 
     def can_apply_engine(self):
-        return (can_start(self.ollama.url) and not self.starting and not self.pending_summaries
+        return (self.active.engine=="ollama" and not self.connecting and can_start(self.ollama.url) and not self.starting and not self.pending_summaries
                 and not self.recording and not self.transcribing and
                 not any(s.busy or s.queued or s.batch for s in self.sessions))
 
@@ -686,17 +713,11 @@ class Studio(QWidget):
         self.applying_engine = False
         if names and DEFAULT_MODEL not in names:
             for session in self.sessions:
-                if not session.ready and not session.messages and session.model == DEFAULT_MODEL:
+                if session.engine=="ollama" and not session.ready and not session.messages and session.model == DEFAULT_MODEL:
                     session.model = names[0]
-        self.model.blockSignals(True)
-        self.model.clear()
-        self.model.addItems(names)
-        for i,name in enumerate(names):
-            quant = self.ollama.quantizations.get(name)
-            if quant:
-                self.model.setItemData(i,f"{name}   /   Weights {quant}",Qt.ToolTipRole)
-        self.model.setEditText(self.active.model)
-        self.model.blockSignals(False)
+        self.model_lists["ollama"] = dict.fromkeys(names,{})
+        self.finish_ollama(names)
+        self.sync_provider()
         self.sync_window()
         if message or self.footer.text() == "Connecting to local Ollama...":
             self.footer.setText(message or VOICE_STATUS)
@@ -728,7 +749,7 @@ class Studio(QWidget):
         return next(n for n in range(1, len(used)+2) if n not in used)
 
     def add_agent(self):
-        s = Session(model=self.active.model, agent=self.next_number())
+        s = Session(model=self.active.model, agent=self.next_number(),inherit=self.active)
         self.sessions.append(s)
         self.render()
         self.footer.setText(f"{s.name} added. Click its floating shape to select it.")
@@ -880,7 +901,8 @@ class Studio(QWidget):
         settings = self.tool_settings(s)
         return dict(disabled=self.disabled_tools(s),allowShell=tool_enabled("run_commands",settings),
                     extras=[name for name in EXTRA if tool_enabled(name,settings)],
-                    peers=[dict(agent=p.agent,model=p.model) for p in self.sessions if p is not s and not p.parent_id],
+                    peers=[dict(agent=p.agent,model=p.model) for p in self.sessions
+                           if p is not s and not p.parent_id and p.engine==s.engine and self.available(p)],
                     delegate=tool_enabled("delegate_tasks",settings),
                     childAgents=[dict(agent=c.agent,task=c.title,status=c.status)
                                  for c in self.children_of(s)])
@@ -991,14 +1013,13 @@ class Studio(QWidget):
         pixel_title(self.heading,s.name)
         self.entry.setPlainText(s.draft)
         self.entry.moveCursor(self.entry.textCursor().End)
-        self.model.blockSignals(True)
-        self.model.setEditText(s.model)
-        self.model.blockSignals(False)
+        self.sync_provider()
         self.sync_window()
         self.mode.setCurrentText(s.mode.title())
         self.redraw_log()
         self.render()
         self.entry.setFocus()
+        self.ensure_active()
 
     def render(self):
         s = self.active
@@ -1013,11 +1034,12 @@ class Studio(QWidget):
         self.add_button.setEnabled(not listening)
         self.recent.setEnabled(not listening)
         self.manage.setEnabled(not listening)
-        self.settings_button.setEnabled(not self.starting)
+        self.settings_button.setEnabled(not (self.starting or self.connecting or self.loading))
         self.show_permissions()
         self.audio_label()
         pending = next((c for c in self.children_of(s) if c.requests),None)
-        self.status.setText(f"{pending.name} needs approval" if pending else s.status)
+        self.status.setText(f"{pending.name} needs approval" if pending else
+                            "Loading model" if s.id in self.loading else s.status)
         self.status.setToolTip(f"Select {pending.name} to review its request." if pending else "")
         self.welcome.setVisible(not s.messages)
         self.log.setVisible(bool(s.messages))
@@ -1034,8 +1056,10 @@ class Studio(QWidget):
         self.sandbox_button.setToolTip(str(self.sandbox_path(s)) if s.sandboxed
                                        else "Studio creates a private copy when you send the first task.")
         self.show_context(s, listening)
-        self.model.setEnabled(not (self.starting or s.busy or listening or self.transcribing or locked
+        self.model.setEnabled(not (self.starting or self.connecting or s.busy or listening or self.transcribing or locked
                                    or child_busy or self.file_job or self.deleting))
+        self.provider.setEnabled(self.model.isEnabled())
+        self.refresh_models.setEnabled(self.model.isEnabled())
         self.context_choice.setEnabled(self.model.isEnabled())
         self.workspace.setEnabled(not (s.parent_id or s.busy or listening or s.ready or s.sandboxed))
         self.mode.setEnabled(not (s.busy or listening or s.parent_id or child_busy))
@@ -1043,10 +1067,10 @@ class Studio(QWidget):
         self.cancel_button.setText("Cancel group" if s.batch else "Cancel" if s.manual_compression else "Cancel task")
         self.cancel_button.setEnabled(not s.stopping)
         self.talk_button.setText("Cancel recording" if listening else "Talk [Space]")
-        self.talk_button.setEnabled(not (s.stopping or locked or self.applying_engine))
+        self.talk_button.setEnabled(not (s.stopping or locked or self.applying_engine or self.connecting))
         self.send_button.setText("Interrupt" if s.busy else "Send")
         self.send_button.setToolTip("Stop this turn and send a correction" if s.busy else "Send this task")
-        self.send_button.setEnabled(self.show_attachments(s) and not (self.starting or listening or s.stopping or locked or
+        self.send_button.setEnabled(self.show_attachments(s) and self.available(s) and not (self.starting or self.connecting or listening or s.stopping or locked or
                                          (child_busy and not s.busy)))
         self.mute.setVisible(self.speaking is not None or bool(self.audio))
         self.proceed.setVisible(bool(s.command) and not s.stopping)
@@ -1277,7 +1301,7 @@ class Studio(QWidget):
             if self.confirm_discard("Start a new session and end this task?"):
                 self.sandbox_operation(s, "finish", start_new=True)
         else:
-            self.replace(Session(s.folder, s.model, s.agent))
+            self.replace(Session(s.folder, s.model, s.agent,inherit=s))
 
     def restore(self, item):
         if self.recording:
@@ -1462,7 +1486,7 @@ class Studio(QWidget):
                 if s.parent_id and s is not agent:
                     self.remove_agent(s)
                     break
-                blank = Session(s.folder, s.model, s.agent)
+                blank = Session(s.folder, s.model, s.agent,inherit=s)
                 self.sessions[index] = blank
                 if s is agent:
                     self.deleting = (ids, blank)
@@ -1505,7 +1529,7 @@ class Studio(QWidget):
     def show_context(self, s, listening):
         self.recent_only.setChecked(s.recent_only)
         self.recent_only.setEnabled(not (s.busy or s.queued or listening or self.deleting))
-        self.compress_button.setEnabled(s.ready and not (self.applying_engine or s.busy or listening or self.deleting or
+        self.compress_button.setEnabled(s.ready and self.available(s) and not (self.starting or self.connecting or s.busy or listening or self.deleting or
             (s.parent_id and (not s.sandboxed or getattr(self.parent_session(s),"busy",True)))))
         used = s.recent_used if s.recent_only else s.used
         estimated = s.estimated and not s.recent_only
@@ -1633,7 +1657,7 @@ class Studio(QWidget):
                      "Task ended. The next message starts from a fresh copy of the original folder.")
             self.save(s)
             if start_new:
-                self.replace(Session(s.folder, s.model, s.agent))
+                self.replace(Session(s.folder, s.model, s.agent,inherit=s))
             self.render()
             self.footer.setText("Task ended. Sandbox removed.")
         else:
@@ -1657,7 +1681,12 @@ class Studio(QWidget):
 
     def dispatch(self, s, op, **fields):
         try:
-            self.runtime.send(dict(id=s.id, op=op, turn=s.turn, **fields))
+            message = dict(id=s.id, op=op, turn=s.turn, **fields)
+            if op in ("run","compact") and self.prepare_model(s,message):
+                return
+            if op=="cancel" and s.id in self.loading:
+                return
+            self.runtime.send(message)
         except OSError as exc:
             self.receive(dict(id=s.id, type="error", turn=s.turn, text=f"Cannot start Node.js. {exc}"))
 
@@ -1677,7 +1706,7 @@ class Studio(QWidget):
         if not s.folder and not self.choose_folder():
             return
         if (not s.sandboxed and not Path(s.folder).is_dir()) or not s.model:
-            self.footer.setText("Select an existing folder and enter a local Ollama model name.")
+            self.footer.setText("Select an existing folder and a local model.")
             return
         self.entry.clear()
         s.voice_input = recording
@@ -1729,6 +1758,9 @@ class Studio(QWidget):
             if not allowed:
                 raise ValueError("Delegation unavailable. Continue independently.")
             plan = self.delegation_plan(parent,msg)
+            for child,_ in plan:
+                if child and not self.available(child):
+                    raise ValueError(f"Reconnect {child.name} to its model first or use a new child.")
         except ValueError as exc:
             reason = str(exc)
             self.add(parent,"Studio",reason)
@@ -1738,7 +1770,7 @@ class Studio(QWidget):
         parent.batch = dict(token=msg["token"],queue=queue,reports=[],current=None)
         for child,task in plan:
             if child is None:
-                child = Session(parent.folder,parent.model,self.next_number())
+                child = Session(parent.folder,parent.model,self.next_number(),inherit=parent)
                 child.parent_id,child.parent_agent = parent.id,parent.agent
                 self.sessions.append(child)
                 self.roster.muted.add(child.agent)
@@ -1934,7 +1966,7 @@ class Studio(QWidget):
             exchange = self.memory.exchange(s,prompt,reply,external=external,edited=wrote)
             if exchange:
                 self.runtime.send(dict(op="summarize",id=s.id,turn=s.turn,exchange=exchange))
-                self.pending_summaries[s.id,s.turn] = (s,exchange)
+                self.pending_summaries[s.id,s.turn] = (s,exchange,(s.engine,s.model))
         except (sqlite3.Error,ValueError,OSError) as exc:
             self.footer.setText(f"Could not update agent memory. {exc}")
         learn_facts = not (external or s.parent_id or project_save_requested(prompt))
@@ -1971,7 +2003,7 @@ class Studio(QWidget):
             pending = self.pending_summaries.pop((msg["id"],msg["turn"]),None)
             if not pending or not self.memory or (self.deleting and msg["id"] in self.deleting[0]):
                 return
-            session,exchange = pending
+            session,exchange = pending[:2]
             try:
                 if msg.get("error"):
                     raise ValueError(msg["error"])
@@ -2016,7 +2048,7 @@ class Studio(QWidget):
             return
         s = next((s for s in self.sessions if s.id == msg.get("id")), None)
         if kind=="vision":
-            if s and s.vision_model==msg.get("model"):
+            if s and s.engine==msg.get("engine","ollama") and s.vision_model==msg.get("model"):
                 s.vision = msg.get("vision") is True
                 self.render()
             return
@@ -2428,6 +2460,8 @@ class Studio(QWidget):
         if isinstance(self.speech,Narrator):
             self.speech.shutdown()
         self.memory_timer.stop()
+        self.pool.cancel.set()
+        self.ollama.cancel_startup()
         failures = []
         # Ignore late worker events after the close decision.
         self.runtime.event.disconnect(self.receive)
@@ -2440,6 +2474,7 @@ class Studio(QWidget):
             self.runtime.shutdown(children,retained)
         except OSError as exc:
             failures.append(str(exc))
+        self.shutdown_engines(failures)
         retired = not failures
         for sid in ids:
             try:
@@ -2490,11 +2525,7 @@ if __name__ == "__main__":
         if not valid or not focus_window(pid):
             QMessageBox.information(None, TITLE, f"{TITLE} is already starting or open.")
             sys.exit(0)
-        # Relaunching the shortcut can also recover a stopped local service.
-        service = Ollama(settings_path=DATA/"engine.json")
-        service.finished.connect(lambda *_: app.quit())
-        service.check()
-        sys.exit(app.exec_())
+        sys.exit(0)
     if (APP/"release.txt").is_file():
         from installation import prepare
         if not prepare(app):

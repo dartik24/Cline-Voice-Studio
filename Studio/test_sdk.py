@@ -89,6 +89,59 @@ class SDK(unittest.TestCase):
         self.proc.stdin.write(json.dumps(msg)+"\n")
         self.proc.stdin.flush()
 
+    def test_basalt_shrinks_live_window_without_changing_server_or_history(self):
+        a=uuid.uuid4().hex
+        settings=dict(engine="basalt",port=8080,engineLimit=131072,mode="chat",streamText=False)
+        self.send(a,prompt="older turn",context=131072,**settings)
+        self.assertEqual(self.take("ready",a)["limit"],131072)
+        self.take("final",a)
+        self.send(a,prompt="window probe",turn=2,context=65536,resume=True,**settings)
+        events=[]
+        while True:
+            item=self.inbox.get(timeout=12)
+            events.append(item)
+            if item["type"] in ("error","final","exited"):
+                break
+        self.assertEqual(item["type"],"final",events)
+        result=json.loads(item["text"])
+        self.assertFalse(result["older"],events)
+        self.assertTrue(0<result["cap"]<=65536-60000)
+        self.assertTrue(any(e["type"]=="notice" for e in events))
+        self.send(a,prompt="window probe",turn=3,context=131072,resume=True,**settings)
+        full=json.loads(self.take("final",a)["text"])
+        self.assertTrue(full["older"])
+        self.assertTrue(0<full["cap"]<=131072-107636)
+
+    def test_basalt_blocks_oversized_current_request(self):
+        a=uuid.uuid4().hex
+        self.send(a,prompt="oversized attachment",engine="basalt",port=8080,
+                  engineLimit=131072,context=65536,mode="chat",streamText=False)
+        self.take("ready",a)
+        self.assertIn("65,536",self.take("error",a)["text"])
+
+    def test_compatible_engines_share_context_and_keep_approval(self):
+        a = uuid.uuid4().hex
+        self.send(a,prompt="hello")
+        folder = Path(self.take("ready",a)["sandbox"])
+        self.take("final",a)
+        for turn,(engine,port) in enumerate([("basalt",8080),("lmstudio",1234),("vllm",8000)],2):
+            self.send(a,turn=turn,model="same-alias",engine=engine,port=port,profile=True,
+                      engineLimit=16384,context=32768,streamText=True,prompt="continue")
+            self.assertEqual(self.take("ready",a)["limit"],16384)
+            self.take("first_text",a)
+            self.assertEqual(self.take("delta",a)["text"],f"{port} history")
+            self.assertEqual(self.take("usage",a)["stats"]["output"],8)
+            self.assertEqual(self.take("final",a)["text"],f"{port} history")
+        self.send(a,turn=5,model="same-alias",engine="vllm",port=8000,engineLimit=16384,context=32768,
+                  prompt="compatible edit")
+        req=self.take("approval",a)
+        self.assertEqual(req["tool"],"editor")
+        self.send(a,"answer",turn=5,token=req["token"],approve=False)
+        self.take("final",a)
+        self.assertFalse((folder/"probe.txt").exists())
+        self.send(a,"summarize",turn=5,exchange={"request":"hello","response":"hi"})
+        self.assertEqual(self.take("summary",a)["text"],"Local summary.")
+
     def test_child_uses_resumed_parent_attachments(self):
         parent,child = uuid.uuid4().hex,uuid.uuid4().hex
         png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="

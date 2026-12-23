@@ -22,7 +22,7 @@ Select an agent and open **Tools and approvals**. Use **All** or **None** beside
 - **Checkpoints** keep one temporary restore point per live worker session, up to 128 MiB and 50,000 files. Restoring replaces changed files and removes new working files in the sandbox, including files newly ignored by Git. Existing protected files, dependency folders, generated directories and links are excluded. The normal workspace copy and merge review still use `.gitignore`. [Keep sandboxes](studio.md#private-sandboxes) saves the working files across restarts. Temporary checkpoints expire on exit.
 - **Source analysis** indexes up to 2,000 files, 512 KiB per source file and 8 MiB total. References, import graphs and potential dead code are hints. Semantic search tries the installed local [Ollama embedding model](https://docs.ollama.com/api/embed) named `embeddinggemma` or the name in `STUDIO_EMBED_MODEL`. It reports a keyword fallback if embeddings are unavailable. Studio does not download an embedding model.
 - **Research** sends public search terms or DOIs to [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) for the five rows marked Crossref. Search results cover up to eight matches. The graph lists outgoing DOI references. Metadata alone cannot establish that a paper supports a claim. Local comparisons use extracted text and excerpts, which can omit scans, figures and formulas.
-- **Consultation** sends only the question to the other agent's local model, without its private chat or tools. Comparison requests the same question from both models. These features and benchmarking require local Ollama models. **Inference monitor** uses [Ollama's running model list](https://docs.ollama.com/api/ps). GPU readings require NVIDIA's `nvidia-smi`.
+- **Consultation** sends only the question to a peer on the same local engine, without its private chat or tools. Comparison requests the same question from both models. **Inference monitor** uses [Ollama's running model list](https://docs.ollama.com/api/ps) or the selected server's model catalogue. A listed model may still need to load. GPU readings require NVIDIA's `nvidia-smi`.
 - **Game measurements** use supplied durations, scores or geometry. Layout analysis takes an exported JSON rectangle list. Live captures alone do not measure frame rate or supply UI bounds.
 
 ## Development
@@ -126,7 +126,7 @@ Select an agent and open **Tools and approvals**. Use **All** or **None** beside
 | --- | --- | --- |
 | GPU monitor (`gpu_monitor`) | Read NVIDIA utilization and video memory with nvidia-smi. | Standard |
 | System resources (`system_resources`) | Measure local CPU load and available physical RAM. | Standard |
-| Model benchmark (`model_benchmark`) | Time a fixed short tool-free generation on this local Ollama model. | Local model, always ask |
+| Model benchmark (`model_benchmark`) | Time a fixed short tool-free generation on this local model. | Local model, always ask |
 | Compare models (`model_compare`) | Compare local model replies and speed for a question on this and another agent's model. | Local model, always ask |
 | Estimate context (`context_estimator`) | Estimate available context and the cost of an optional text sample. | Standard |
-| Inference monitor (`inference_monitor`) | List resident local Ollama models and their memory and context allocations. | Standard |
+| Inference monitor (`inference_monitor`) | List models and any context or memory details the selected server reports. | Standard |

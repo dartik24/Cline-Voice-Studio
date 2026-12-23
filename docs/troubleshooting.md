@@ -16,7 +16,9 @@
 
 | Problem | What to check |
 | --- | --- |
-| The model list is empty | In the installed app, open **Settings → Downloads and application updates**, select an optional model, click **Continue** and restart Studio. For a source checkout, run `ollama list`. If the service is unavailable, open Ollama and check `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Reopen Studio after downloading a model. |
+| Ollama's model list is empty | In the installed app, open **Settings → Downloads and application updates**, select an optional model, click **Continue** and restart Studio. For a source checkout, run `ollama list`. Check the default local server with `Invoke-RestMethod http://127.0.0.1:11434/api/tags`. Refresh the model list after downloading a model. |
+| Basalt, LM Studio or vLLM has no models | Check the selected [inference engine](studio.md#inference-engines), its port and its model location. Click refresh beside the model menu. For startup errors, check the message at the bottom of Studio. |
+| A server stays running after exit | Studio leaves independently started servers running. To let Studio manage Ollama, quit the Ollama tray app before starting Studio. The LM Studio desktop app can stay open after Studio stops its API server. |
 | The agent replies but cannot use tools | Choose a tool-capable model. **Chat** has no tools. **Plan** limits actions to inspection and searches. In **Act**, check the selected agent's enabled tools and send a new request. |
 | Qwen says it cannot run Python | Use **Act** on an independent or parent agent. For trusted code, enable **Global commands** and keep **Ask first**. Studio accepts single commands and lists. Review each command before approving. **Sandbox commands** alone cannot execute Python. |
 | Ollama settings seem unchanged | **Save** applies when Studio next starts Ollama. A running server keeps its current settings. See [how to restart or reconnect](studio.md#ollama-startup). |

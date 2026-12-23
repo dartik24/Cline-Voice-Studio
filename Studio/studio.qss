@@ -49,6 +49,10 @@ QLabel#subtitle {color:#473827;}
 QWidget#skillEditor {background:transparent;}
 QDialog QLineEdit, QDialog QSpinBox {background:#faf2dc; padding:7px; border:1px solid #735334;}
 QDialog QComboBox {padding:5px 9px;}
+QDialog QTabWidget::pane {border:1px solid #af986d; background:#f4ead2;}
+QDialog QTabBar::tab {padding:7px 12px; color:#473827; background:#deca9f; margin-right:3px;}
+QDialog QTabBar::tab:selected {background:#211c15; color:#faf2dc;}
+QDialog QTabBar::tab:!selected:hover {background:#bfac86;}
 QDialog QPushButton#section {padding:3px 6px;}
 QDialog QLabel#warning {color:#783715;}
 QMenu {background:#faf2dc; border:1px solid #473827; padding:5px;}
